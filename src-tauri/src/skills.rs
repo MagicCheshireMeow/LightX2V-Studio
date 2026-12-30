@@ -959,7 +959,7 @@ pub fn install_from_url(input: &str) -> Result<ImportResult, String> {
                 "--retry", "3", "--retry-delay", "2",
                 "--connect-timeout", "15", "--max-time", "600",
                 "-C", "-",
-                "-A", "LightX2V-Studio/2.7.1",
+                "-A", "LightX2V-Studio/2.8.0",
                 "-o", &part_str, &url,
             ])
             .output()

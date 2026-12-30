@@ -9,7 +9,7 @@ $tauriDir = Join-Path $root "src-tauri"
 $distDir = Join-Path $root "dist"
 $outExe = Join-Path $distDir "LightX2V Studio.exe"
 $runtimeArchive = Join-Path $tauriDir "resources\python312-runtime.tar.xz"
-$runtimeUrl = "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.7.1/python312-runtime-3.12.16-trimA-v1.tar.xz"
+$runtimeUrl = "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.8.0/python312-runtime-3.12.16-trimA-v1.tar.xz"
 $runtimeSize = 9980896
 $runtimeSha256 = "E4EADAA41B7E30490FD5B22C20F9E044ADC44F98B371A9D5A244E2BD1139D11C"
 
@@ -18,7 +18,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-# 2.7.1 构建需要内嵌精简 Python 运行时；仓库不保存大二进制，缺失时从 Release 下载并固定校验
+# 2.8.0 构建需要内嵌精简 Python 运行时；仓库不保存大二进制，缺失时从 Release 下载并固定校验
 if (-not (Test-Path -LiteralPath $runtimeArchive)) {
     Write-Host "[build] 下载精简 Python 运行时归档 ..."
     $tmp = "$runtimeArchive.download"

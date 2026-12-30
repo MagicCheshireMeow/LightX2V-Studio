@@ -2621,6 +2621,40 @@ dialog.dialog-about { width: min(660px, calc(100vw - 48px)); }
 .pay-support-desc { min-width: 0; font-size: 13px; line-height: 1.7; color: var(--text-2); overflow-wrap: anywhere; }
 #settingsSupportCard { grid-column: 1 / -1; }
 #settingsSupportCard .pay-support-card { max-width: 640px; }
+
+/* 2.8.0 软件更新（关于弹窗 / 设置 · 数据与关于） */
+.update-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+.update-head {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px 12px;
+}
+.update-title {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px;
+  font-size: 13px; font-weight: 700; color: var(--text-1);
+}
+.update-current { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.update-status {
+  margin-top: 6px;
+  font-size: 12.5px; line-height: 1.6; color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.update-status.is-ok { color: var(--ok, var(--text-1)); }
+.update-status.is-error { color: var(--err); }
+.update-notes {
+  margin-top: 8px;
+  max-height: 132px; overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 12px; line-height: 1.55; color: var(--text-2);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 @media (max-width: 560px) {
   .about-main { flex-wrap: wrap; }
   .about-logo { width: 88px; height: 88px; margin-left: auto; }

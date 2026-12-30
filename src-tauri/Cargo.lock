@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "lightx2v-studio"
-version = "2.7.1"
+version = "2.8.0"
 dependencies = [
  "brotli",
  "chrono",
@@ -1892,6 +1892,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tokio",

@@ -13,6 +13,7 @@ mod queue;
 mod runtime;
 mod skills;
 mod taskbar;
+mod update;
 mod util;
 mod works;
 
@@ -572,6 +573,22 @@ fn open_url(url: String) -> Result<(), String> {
     process::open_url(u)
 }
 
+/// 2.8.0 自更新：查询 GitHub Releases 最新版本（后台线程运行 curl，避免阻塞界面）。
+#[tauri::command(rename = "checkUpdate")]
+async fn check_update() -> Result<update::UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(update::check_update)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 2.8.0 自更新：下载最新 exe → 校验 SHA-256 → 启动替换脚本并退出重启。
+#[tauri::command(rename = "installUpdate")]
+async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || update::install_update_blocking(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command(rename = "winMinimize")]
 fn win_minimize(window: WebviewWindow) -> Result<(), String> {
     window.minimize().map_err(|e| e.to_string())
@@ -832,6 +849,8 @@ pub fn run() {
             clear_app_log,
             open_path,
             open_url,
+            check_update,
+            install_update,
             win_minimize,
             win_toggle_maximize,
             win_close,

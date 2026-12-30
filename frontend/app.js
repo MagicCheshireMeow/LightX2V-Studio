@@ -3159,6 +3159,116 @@
     } catch (e) { /* ignore */ }
   }
 
+  // ---------------------------- 2.8.0 软件更新（GitHub Releases） ----------------------------
+  const UPDATE = { info: null, busy: false, installing: false };
+  const UPDATE_DEFAULT_STATUS = "点击“检查更新”从 GitHub Releases 获取最新版本";
+
+  function updateStatusNodes() {
+    return [$("aboutUpdateStatus"), $("settingsUpdateStatus")].filter(Boolean);
+  }
+  function setUpdateStatus(text, kind) {
+    updateStatusNodes().forEach((el) => {
+      el.textContent = text;
+      el.classList.toggle("is-error", kind === "error");
+      el.classList.toggle("is-ok", kind === "ok");
+      if (window.I18n) window.I18n.refresh(el);
+    });
+  }
+  function setUpdateNotes(text) {
+    const body = String(text || "").trim();
+    ["aboutUpdateNotes", "settingsUpdateNotes"].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = body;
+      el.hidden = !body;
+    });
+  }
+  function syncUpdateButtons() {
+    const busy = UPDATE.busy || UPDATE.installing;
+    ["aboutCheckUpdateBtn", "settingsCheckUpdateBtn"].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.disabled = busy;
+    });
+    const showInstall = !!(UPDATE.info && UPDATE.info.hasUpdate) && !UPDATE.installing;
+    ["aboutInstallUpdateBtn", "settingsInstallUpdateBtn"].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.hidden = !showInstall;
+      btn.disabled = busy;
+    });
+    const ver = INFO ? INFO.version : (UPDATE.info ? UPDATE.info.currentVersion : "");
+    ["aboutUpdateCurrent", "settingsUpdateCurrent"].forEach((id) => {
+      const el = $(id);
+      if (el && ver) el.textContent = ver;
+    });
+  }
+  function onUpdateProgress(payload) {
+    if (!UPDATE.installing || !payload) return;
+    const stage = String(payload.stage || "");
+    if (stage === "downloading") {
+      const total = Number(payload.total) || 0;
+      const got = Number(payload.downloaded) || 0;
+      if (total > 0) {
+        const pct = Math.max(0, Math.min(100, Math.floor((got * 100) / total)));
+        setUpdateStatus(`正在下载更新 ${pct}%（${(got / 1048576).toFixed(1)} MB / ${(total / 1048576).toFixed(1)} MB）`);
+      } else {
+        setUpdateStatus("正在下载更新…");
+      }
+    } else if (stage === "verifying") {
+      setUpdateStatus("正在校验更新…");
+    } else if (stage === "preparing") {
+      setUpdateStatus("正在准备重启…");
+    }
+  }
+  async function checkForUpdates() {
+    if (UPDATE.busy || UPDATE.installing) return;
+    UPDATE.busy = true;
+    syncUpdateButtons();
+    setUpdateStatus("正在检查更新…");
+    setUpdateNotes("");
+    try {
+      const info = await invoke("checkUpdate");
+      UPDATE.info = info;
+      if (info && info.hasUpdate) {
+        setUpdateStatus(`发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}）`);
+        setUpdateNotes(info.notes || "");
+      } else if (info) {
+        setUpdateStatus(`已是最新版本（${info.currentVersion}）`, "ok");
+        setUpdateNotes("");
+      }
+    } catch (e) {
+      UPDATE.info = null;
+      setUpdateStatus(`检查更新失败：${String(e)}`, "error");
+      toast("检查更新失败：" + String(e), true);
+    } finally {
+      UPDATE.busy = false;
+      syncUpdateButtons();
+    }
+  }
+  async function installUpdate() {
+    if (UPDATE.busy || UPDATE.installing || !UPDATE.info || !UPDATE.info.hasUpdate) return;
+    const version = UPDATE.info.latestVersion;
+    const ok = await askConfirm({
+      title: "安装更新",
+      body: `将下载并安装 LightX2V Studio ${version}，应用会自动退出并重启；正在运行的任务会被停止。是否继续？`,
+      okText: "下载并更新",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+    UPDATE.installing = true;
+    syncUpdateButtons();
+    setUpdateStatus("正在下载更新…");
+    try {
+      await invoke("installUpdate");
+      setUpdateStatus("更新已下载，即将重启应用完成安装…", "ok");
+    } catch (e) {
+      UPDATE.installing = false;
+      setUpdateStatus(`更新安装失败：${String(e)}`, "error");
+      toast("更新安装失败：" + String(e), true);
+      syncUpdateButtons();
+    }
+  }
+
   // ---------------------------- 弹窗 ----------------------------
   function showAbout() {
     $("aboutInfo").innerHTML = [
@@ -3168,6 +3278,7 @@
       kvRow("队列文件", `<span class="mono">${esc(INFO.queuePath)}</span>`)
     ].join("");
     $("aboutDialog").showModal();
+    syncUpdateButtons();
   }
 
   // ---------------------------- 关闭确认（标题栏 X / Alt+F4 / 托盘退出统一入口，UX-SYS-03） ----------------------------
@@ -4651,6 +4762,10 @@
       if (btn) setTheme(btn.dataset.theme);
     });
     $("tbAppVersion").addEventListener("click", showAbout);
+    $("aboutCheckUpdateBtn").addEventListener("click", checkForUpdates);
+    $("settingsCheckUpdateBtn").addEventListener("click", checkForUpdates);
+    $("aboutInstallUpdateBtn").addEventListener("click", installUpdate);
+    $("settingsInstallUpdateBtn").addEventListener("click", installUpdate);
 
     // 左侧导轨：折叠 / 语言向上菜单
     $("railToggleBtn").addEventListener("click", toggleRail);
@@ -5762,6 +5877,10 @@
   function applyStaticInfo() {
     document.title = `${INFO.appName} ${INFO.version}`;
     $("tbAppVersion").textContent = INFO.version;
+    ["aboutUpdateCurrent", "settingsUpdateCurrent"].forEach((id) => {
+      const el = $(id);
+      if (el) el.textContent = INFO.version;
+    });
     $("dataInfo").innerHTML = [
       kvRow("版本", esc(INFO.version)),
       kvRow("数据目录", `<span class="mono">${esc(INFO.dataDir)}</span>`),
@@ -5784,6 +5903,7 @@
     await listen("prep-progress", (ev) => onPrepProgress(ev.payload));
     await listen("install-log", (ev) => onInstallLog(ev.payload));
     await listen("install-state", (ev) => onInstallState(ev.payload));
+    await listen("update-progress", (ev) => onUpdateProgress(ev.payload));
     await listen("queue-updated", (ev) => {
       QUEUE = ev.payload || { tasks: [], current: null, queuedCount: 0, runningCount: 0 };
       renderQueue();
@@ -5820,6 +5940,8 @@
     }
     ensureConfigShape();
     applyStaticInfo();
+    setUpdateStatus(UPDATE_DEFAULT_STATUS);
+    syncUpdateButtons();
     applyTheme(CONFIG.ui.theme);
     applyShell(CONFIG.ui.shellMode || "minimal", true);
     // 导轨折叠：已保存的偏好（localStorage 首帧镜像 → 配置）优先；首次运行在 ≤900px 窗口默认折叠（UX-LAYOUT-02）
