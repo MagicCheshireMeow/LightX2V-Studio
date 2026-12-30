@@ -167,6 +167,14 @@ cargo build --release --features custom-protocol
 - 本仓库当前主要面向 Windows；macOS / Linux 未做运行验证。
 - 生成的模型内容和第三方模型行为由对应上游项目及其许可协议约束。
 
+## 打赏支持
+
+如果这个项目对你有帮助，欢迎使用支付宝或微信扫码打赏，支持项目持续迭代改进~
+
+<p align="center">
+  <img src="frontend/assets/pay-qr.svg" alt="打赏二维码" width="220" height="220">
+</p>
+
 ## 相关项目
 
 - [LightX2V](https://github.com/ModelTC/LightX2V) —— 上游推理引擎
