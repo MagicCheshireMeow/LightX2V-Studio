@@ -3161,7 +3161,7 @@
 
   // ---------------------------- 2.8.0 软件更新（GitHub Releases） ----------------------------
   const UPDATE = { info: null, busy: false, installing: false };
-  const UPDATE_DEFAULT_STATUS = "点击“检查更新”从 GitHub Releases 获取最新版本";
+  const UPDATE_DEFAULT_STATUS = "点击“检查更新”从 GitHub Releases 获取最新版本（不可用时自动改用 CNB）";
 
   function updateStatusNodes() {
     return [$("aboutUpdateStatus"), $("settingsUpdateStatus")].filter(Boolean);

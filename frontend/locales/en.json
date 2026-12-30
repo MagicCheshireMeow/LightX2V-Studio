@@ -828,7 +828,7 @@
  "清空显示": "Clear display",
  "清除": "Clear",
  "源权重": "Source weights",
- "点击“检查更新”从 GitHub Releases 获取最新版本": "Click “Check for updates” to get the latest version from GitHub Releases",
+ "点击“检查更新”从 GitHub Releases 获取最新版本（不可用时自动改用 CNB）": "Click “Check for updates” to get the latest version from GitHub Releases (falls back to CNB if unavailable)",
  "点击带配方的技能可直接套用到创作台；仅说明文档的技能请到技能卡片查看说明。": "Click a skill with a recipe to apply it to the Workspace; documentation-only skills can be viewed on the skill card.",
  "版本": "Version",
  "状态": "Status",

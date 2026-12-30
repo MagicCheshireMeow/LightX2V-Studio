@@ -1,10 +1,18 @@
 # LightX2V Studio
 
+<p align="center">
+  <img src="frontend/assets/logo.png" width="112" alt="LightX2V Studio logo" />
+</p>
+
+[![Release](https://img.shields.io/badge/Release-v2.8.1-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-10B981)](#下载与运行)
+[![Engine](https://img.shields.io/badge/Engine-ModelTC%2FLightX2V-111827)](https://github.com/ModelTC/LightX2V)
+
 LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作台，使用 **Rust + Tauri 2** 构建，界面由纯静态前端组成，单文件即可运行。
 
 它既可以调用你本机已有的 LightX2V 环境，也可以在应用内一键下载引擎、创建独立 Python 虚拟环境并安装 PyTorch 与 LightX2V 依赖，所有内容都保存在应用自己的数据目录，不会修改系统 Python。
 
-> 当前版本：**2.8.0**（Windows x64）
+> 当前版本：**2.8.1**（Windows x64）
 
 ![极简模式 · 新手档](screenshots/01-minimal-beginner-light.png)
 
@@ -21,7 +29,7 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 - **任务队列与日志**：队列调度、停止 / 重试 / 删除、命令预览、运行日志与作品侧车元数据。
 - **原生桌面体验**：系统托盘、单实例、关闭确认、Windows 原生任务栏进度、浅色 / 深色 / 跟随系统主题。
 - **多语言**：简体中文、English、繁體中文（外挂语言包由 Releases 提供，放在 `locales\` 目录）。
-- **软件自动更新**：在设置页的「数据与关于」或「关于」弹窗中点击「检查更新」即可从 GitHub Releases 获取最新版本、更新说明与安装按钮；确认后下载并校验 `SHA256SUMS.txt`，自动退出、替换当前 exe 并重启，本地 exe 文件名保持不变。
+- **软件自动更新**：在设置页的「数据与关于」或「关于」弹窗中点击「检查更新」即可从 GitHub Releases（默认更新源）获取最新版本、更新说明与安装按钮；GitHub 连接不上、不可用或下载失败时自动改用 CNB Releases 备用源。确认后下载并校验 `SHA256SUMS.txt`，自动退出、替换当前 exe 并重启，本地 exe 文件名保持不变。
 
 ## 界面截图
 
@@ -42,14 +50,14 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 ## 下载与运行
 
-构建产物不提交到源码仓库，统一发布在 [GitHub Releases](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/latest)。
+构建产物不提交到源码仓库，统一发布在 [GitHub Releases](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/latest)（默认源），并同步镜像到 [CNB Releases](https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases)（备用源）。
 
 | Release 资产 | 大小 | 说明 |
 | --- | --- | --- |
-| `LightX2V.Studio.exe` | 15,272,960 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
-| `en.json.br` | 30,379 B | English 语言包 |
-| `zh-TW.json.br` | 27,126 B | 繁體中文语言包 |
-| `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（与 2.8.0 内置版本一致） |
+| `LightX2V.Studio.exe` | 15,281,664 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
+| `en.json.br` | 30,413 B | English 语言包 |
+| `zh-TW.json.br` | 27,149 B | 繁體中文语言包 |
+| `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（与 2.8.1 内置版本一致） |
 | `python312-runtime.json` | 1,631 B | 运行时归档构建清单 |
 | `SHA256SUMS.txt` | — | 所有资产的 SHA-256 校验值 |
 
@@ -65,22 +73,22 @@ LightX2V Studio/
 
 简体中文已内置于主程序，无需额外语言包。双击 `LightX2V Studio.exe` 即可运行，首次运行时应用会在自身目录创建配置、日志、输出与技能目录，便携模式下配置保存在同目录的 `LightX2V Studio.conf`（TOML）；若当前目录不可写，则回退到 `%APPDATA%\LightX2V Studio`。
 
-`python312-runtime-3.12.16-trimA-v1.tar.xz` 单独提供为离线备用或后续按需下载资产；2.8.0 主程序首次运行会自动解压内置的同版本运行时，也可用于从源码构建时补齐资源。
+`python312-runtime-3.12.16-trimA-v1.tar.xz` 单独提供为离线备用或后续按需下载资产；2.8.1 主程序首次运行会自动解压内置的同版本运行时，也可用于从源码构建时补齐资源。
 
 `LightX2V.Studio.exe` 的 SHA-256：
 
 ```text
-0181890AF4CBCA75635570E9BA42994AF9037E1C4F431776B642CF4F2901A142
+D4B934350BE4E9EC52CE95AA2A5722AEBD6634449581582BA37E140EF0C24999
 ```
 
 ## 软件内自动更新
 
 打开「关于」弹窗或在设置页查看「数据与关于」区域的「软件更新」框：
 
-1. 点击「检查更新」，从 GitHub Releases 读取最新版本、更新说明与主程序资产；如果已是最新版本会直接提示当前版本。
+1. 点击「检查更新」，默认从 GitHub Releases 读取最新版本、更新说明与主程序资产；GitHub 连接不上或不可用时自动改用 CNB Releases 备用源。如果已是最新版本会直接提示当前版本。
 2. 发现新版本后点击「下载并更新」，确认后应用会显示下载进度，并在下载完成后校验文件大小与 `SHA256SUMS.txt` 中的 SHA-256。
 3. 校验通过后，应用会启动一个隐藏的替换脚本、自动退出，由脚本把当前 exe 替换为新版本并重新启动；**当前 exe 的文件名与所在目录保持不变**（例如 `D:\LightX2V Studio\LightX2V Studio.exe`），备份文件为同目录的 `.old`。
-4. 更新需要当前 exe 所在目录可写；如果自动更新失败，应用会保留旧版本并显示错误，也可以从 Releases 页手动下载覆盖。下载失败时会保留已下载部分并在重新尝试时使用 `curl -C -` 续传；GitHub 下载连接失败时会自动尝试 `gh-proxy.com` 镜像。
+4. 更新需要当前 exe 所在目录可写；如果自动更新失败，应用会保留旧版本并显示错误，也可以从 Releases 页手动下载覆盖。下载失败时会保留已下载部分并在重新尝试时使用 `curl -C -` 续传；GitHub 下载失败时会自动尝试 CNB 备用资产，最后再尝试 `gh-proxy.com` 镜像。
 
 自动更新按资产名匹配 `LightX2V Studio.exe` 或 `LightX2V.Studio.exe`（大小写不敏感），因此 Release 资产名被 GitHub 规范化后仍可正常识别。
 

@@ -13,6 +13,11 @@ use crate::{constants, log};
 pub const UPDATE_API_URL: &str =
     "https://api.github.com/repos/MagicCheshireMeow/LightX2V-Studio/releases/latest";
 const UPDATE_REPO_DOWNLOAD_PREFIX: &str = "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/";
+const CNB_LATEST_RELEASE_URL: &str =
+    "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/latest";
+const CNB_RELEASES_PREFIX: &str = "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/";
+const CNB_EXE_ASSET_NAME: &str = "LightX2V Studio.exe";
+const GITHUB_EXE_ASSET_NAME: &str = "LightX2V.Studio.exe";
 const MIRROR_PREFIX: &str = "https://gh-proxy.com/";
 const SUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 const REQUEST_UA: &str = concat!("LightX2V-Studio/", env!("CARGO_PKG_VERSION"));
@@ -57,10 +62,104 @@ struct ReleaseInfo {
     assets: Vec<ReleaseAsset>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateSource {
+    GitHub,
+    Cnb,
+}
+
+impl UpdateSource {
+    fn label(self) -> &'static str {
+        match self {
+            UpdateSource::GitHub => "GitHub",
+            UpdateSource::Cnb => "CNB",
+        }
+    }
+}
+
 struct CheckedUpdate {
     info: UpdateInfo,
     exe_asset: ReleaseAsset,
     sums_asset: ReleaseAsset,
+    source: UpdateSource,
+}
+
+fn push_unique_url(urls: &mut Vec<String>, url: String) {
+    if !url.is_empty() && !urls.iter().any(|item| item == &url) {
+        urls.push(url);
+    }
+}
+
+fn percent_encode_segment(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+fn release_asset_url(prefix: &str, tag_name: &str, asset_name: &str) -> String {
+    format!(
+        "{prefix}download/{}/{}",
+        percent_encode_segment(tag_name.trim()),
+        percent_encode_segment(asset_name.trim())
+    )
+}
+
+fn cnb_release_asset_url(tag_name: &str, asset_name: &str) -> String {
+    release_asset_url(CNB_RELEASES_PREFIX, tag_name, asset_name)
+}
+
+fn github_release_asset_url(tag_name: &str, asset_name: &str) -> String {
+    release_asset_url(UPDATE_REPO_DOWNLOAD_PREFIX, tag_name, asset_name)
+}
+
+impl CheckedUpdate {
+    /// 更新元数据来源为 GitHub 时：GitHub 官方直连 → CNB 备用资产 → gh-proxy 镜像。
+    /// 来源为 CNB（即 GitHub 检查本身失败）时：CNB → GitHub 资产兜底。
+    fn exe_download_urls(&self) -> Vec<String> {
+        let tag = &self.info.tag_name;
+        let mut urls = Vec::new();
+        match self.source {
+            UpdateSource::GitHub => {
+                push_unique_url(&mut urls, self.exe_asset.browser_download_url.clone());
+                push_unique_url(&mut urls, cnb_release_asset_url(tag, CNB_EXE_ASSET_NAME));
+                if let Some(mirror) = mirror_url(&self.exe_asset.browser_download_url) {
+                    push_unique_url(&mut urls, mirror);
+                }
+            }
+            UpdateSource::Cnb => {
+                push_unique_url(&mut urls, self.exe_asset.browser_download_url.clone());
+                push_unique_url(&mut urls, github_release_asset_url(tag, GITHUB_EXE_ASSET_NAME));
+            }
+        }
+        urls
+    }
+
+    fn sums_download_urls(&self) -> Vec<String> {
+        let tag = &self.info.tag_name;
+        let github_sums = github_release_asset_url(tag, SUMS_ASSET_NAME);
+        let cnb_sums = cnb_release_asset_url(tag, SUMS_ASSET_NAME);
+        let mut urls = Vec::new();
+        match self.source {
+            UpdateSource::GitHub => {
+                push_unique_url(&mut urls, self.sums_asset.browser_download_url.clone());
+                push_unique_url(&mut urls, cnb_sums);
+                if let Some(mirror) = mirror_url(&github_sums) {
+                    push_unique_url(&mut urls, mirror);
+                }
+            }
+            UpdateSource::Cnb => {
+                push_unique_url(&mut urls, self.sums_asset.browser_download_url.clone());
+                push_unique_url(&mut urls, github_sums);
+            }
+        }
+        urls
+    }
 }
 
 fn parse_release_json(text: &str) -> Result<ReleaseInfo, String> {
@@ -124,6 +223,104 @@ fn parse_release_json(text: &str) -> Result<ReleaseInfo, String> {
             assets.push(ReleaseAsset {
                 name: asset_name,
                 browser_download_url: url,
+                size,
+            });
+        }
+    }
+    Ok(ReleaseInfo {
+        tag_name,
+        name,
+        body,
+        html_url,
+        published_at,
+        assets,
+    })
+}
+
+fn extract_next_data_json(html: &str) -> Result<&str, String> {
+    let marker_pos = html
+        .find("__NEXT_DATA__")
+        .ok_or_else(|| "CNB Release 页面缺少 __NEXT_DATA__ 数据".to_string())?;
+    html[..marker_pos]
+        .rfind("<script")
+        .ok_or_else(|| "CNB Release 页面结构异常：未找到脚本起始标签".to_string())?;
+    let tag_end = html[marker_pos..]
+        .find('>')
+        .map(|offset| marker_pos + offset + 1)
+        .ok_or_else(|| "CNB Release 页面结构异常：脚本标签未闭合".to_string())?;
+    let rest = &html[tag_end..];
+    let content_end = rest
+        .find("</script>")
+        .ok_or_else(|| "CNB Release 页面结构异常：未找到脚本结束标签".to_string())?;
+    let content = rest[..content_end].trim();
+    if content.is_empty() {
+        return Err("CNB Release 页面缺少发布数据".to_string());
+    }
+    Ok(content)
+}
+
+fn parse_cnb_release_html(html: &str) -> Result<ReleaseInfo, String> {
+    let json_text = extract_next_data_json(html)?;
+    let root: serde_json::Value = serde_json::from_str(json_text)
+        .map_err(|e| format!("解析 CNB Release 页面数据失败：{e}"))?;
+    let page = root
+        .pointer("/props/pageProps")
+        .ok_or_else(|| "CNB Release 页面缺少 pageProps".to_string())?;
+    let release = page
+        .pointer("/releasesDetailData/release")
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| "CNB Release 页面未返回发布信息".to_string())?;
+    let tag_name = release
+        .get("tagRef")
+        .and_then(|value| value.as_str())
+        .map(|value| value.strip_prefix("refs/tags/").unwrap_or(value).trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            page.get("tagName")
+                .and_then(|value| value.as_str())
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+        .ok_or_else(|| "CNB Release 信息缺少版本标签".to_string())?;
+    let name = release
+        .get("title")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let body = release
+        .get("body")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    let published_at = release
+        .get("publishedAt")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    let html_url = format!(
+        "{CNB_RELEASES_PREFIX}tag/{}",
+        percent_encode_segment(&tag_name)
+    );
+    let mut assets = Vec::new();
+    if let Some(list) = release.get("assets").and_then(|value| value.as_array()) {
+        for item in list {
+            let asset_name = item
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if asset_name.is_empty() {
+                continue;
+            }
+            let size = item
+                .get("sizeInByte")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            assets.push(ReleaseAsset {
+                browser_download_url: cnb_release_asset_url(&tag_name, &asset_name),
+                name: asset_name,
                 size,
             });
         }
@@ -275,24 +472,36 @@ fn fetch_text(url: &str, timeout_secs: u64) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-fn fetch_text_with_fallback(url: &str, timeout_secs: u64) -> Result<String, String> {
-    match fetch_text(url, timeout_secs) {
-        Ok(text) => Ok(text),
-        Err(first_err) => {
-            if let Some(mirror) = mirror_url(url) {
-                fetch_text(&mirror, timeout_secs).map_err(|mirror_err| {
-                    format!("{first_err}；镜像回退也失败：{mirror_err}")
-                })
-            } else {
-                Err(first_err)
+fn fetch_first_text(urls: &[String], timeout_secs: u64) -> Result<String, String> {
+    if urls.is_empty() {
+        return Err("没有可用的下载地址".to_string());
+    }
+    let mut errors = Vec::new();
+    for (index, url) in urls.iter().enumerate() {
+        match fetch_text(url, timeout_secs) {
+            Ok(text) => {
+                if index > 0 {
+                    log::app_log(&format!("update: 已从备用地址获取文本：{url}"));
+                }
+                return Ok(text);
+            }
+            Err(err) => {
+                errors.push(format!("{url}：{err}"));
+                if index + 1 < urls.len() {
+                    log::app_log(&format!(
+                        "update: 请求失败，尝试下一个地址：{url}（{err}）"
+                    ));
+                }
             }
         }
     }
+    Err(format!("全部地址均请求失败：{}", errors.join("；")))
 }
 
-fn fetch_checked_update() -> Result<CheckedUpdate, String> {
-    let text = fetch_text_with_fallback(UPDATE_API_URL, 30)?;
-    let release = parse_release_json(&text)?;
+fn checked_from_release(
+    release: ReleaseInfo,
+    source: UpdateSource,
+) -> Result<CheckedUpdate, String> {
     let exe_asset = select_exe_asset(&release.assets)
         .cloned()
         .ok_or_else(|| "最新版本缺少 LightX2V Studio 可执行文件资产".to_string())?;
@@ -320,7 +529,34 @@ fn fetch_checked_update() -> Result<CheckedUpdate, String> {
         info,
         exe_asset,
         sums_asset,
+        source,
     })
+}
+
+fn fetch_github_checked_update() -> Result<CheckedUpdate, String> {
+    let text = fetch_text(UPDATE_API_URL, 30)?;
+    let release = parse_release_json(&text)?;
+    checked_from_release(release, UpdateSource::GitHub)
+}
+
+fn fetch_cnb_checked_update() -> Result<CheckedUpdate, String> {
+    let text = fetch_text(CNB_LATEST_RELEASE_URL, 50)?;
+    let release = parse_cnb_release_html(&text)?;
+    checked_from_release(release, UpdateSource::Cnb)
+}
+
+fn fetch_checked_update() -> Result<CheckedUpdate, String> {
+    match fetch_github_checked_update() {
+        Ok(checked) => Ok(checked),
+        Err(github_err) => {
+            log::app_log(&format!(
+                "update: GitHub 检查更新失败，尝试 CNB 备用源：{github_err}"
+            ));
+            fetch_cnb_checked_update().map_err(|cnb_err| {
+                format!("GitHub 检查更新失败：{github_err}；CNB 备用源也失败：{cnb_err}")
+            })
+        }
+    }
 }
 
 pub fn check_update() -> Result<UpdateInfo, String> {
@@ -405,7 +641,7 @@ fn run_download(
 
 fn download_verified(
     app: &AppHandle,
-    url: &str,
+    urls: &[String],
     dest: &Path,
     expected_size: u64,
     expected_sha256: &str,
@@ -419,17 +655,19 @@ fn download_verified(
             return Ok(());
         }
     }
-    let existing_len = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-    let mut urls = vec![url.to_string()];
-    if let Some(mirror) = mirror_url(url) {
-        urls.push(mirror);
+    if urls.is_empty() {
+        return Err("没有可用的更新下载地址".to_string());
     }
+    let existing_len = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
     let mut last_err = String::new();
     for (index, candidate) in urls.iter().enumerate() {
         if index > 0 {
             let _ = fs::remove_file(dest);
+            log::app_log(&format!("update: 尝试备用下载地址 {candidate}"));
         }
-        let can_resume = index == 0 && existing_len > 0 && (expected_size == 0 || existing_len < expected_size);
+        let can_resume = index == 0
+            && existing_len > 0
+            && (expected_size == 0 || existing_len < expected_size);
         match run_download(app, candidate, dest, expected_size, can_resume) {
             Ok(()) => {
                 emit_progress(app, "verifying", expected_size, expected_size);
@@ -460,7 +698,7 @@ fn download_verified(
             Err(e) => {
                 last_err = e;
                 if can_resume {
-                    // 服务器不支持续传或续传失败：下一轮会删除半成品并重新完整下载
+                    // 服务器不支持续传或续传失败：删除半成品后完整重试当前地址
                     let _ = fs::remove_file(dest);
                     let _ = run_download(app, candidate, dest, expected_size, false);
                     if fs::metadata(dest).map(|m| m.len() == expected_size || expected_size == 0).unwrap_or(false) {
@@ -566,18 +804,23 @@ pub fn install_update_blocking(app: &AppHandle) -> Result<String, String> {
     })?;
     let _ = fs::remove_file(&probe);
 
-    let sums_text = fetch_text_with_fallback(&checked.sums_asset.browser_download_url, 30)?;
+    let sums_urls = checked.sums_download_urls();
+    let sums_text = fetch_first_text(&sums_urls, 30)?;
     let expected_sha = parse_checksum(&sums_text, &checked.exe_asset.name)
         .ok_or_else(|| format!("无法从 SHA256SUMS.txt 找到 {} 的校验值", checked.exe_asset.name))?;
 
     let update_path = update_archive_path(&current_exe);
+    let exe_urls = checked.exe_download_urls();
     log::app_log(&format!(
-        "update: 开始下载 {}（{} 字节）",
-        checked.exe_asset.name, checked.exe_asset.size
+        "update: 元数据来源 {}，开始下载 {}（{} 字节，候选地址 {} 个）",
+        checked.source.label(),
+        checked.exe_asset.name,
+        checked.exe_asset.size,
+        exe_urls.len()
     ));
     download_verified(
         app,
-        &checked.exe_asset.browser_download_url,
+        &exe_urls,
         &update_path,
         checked.exe_asset.size,
         &expected_sha,
@@ -729,5 +972,96 @@ mod tests {
             Some("https://gh-proxy.com/https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.8.0/LightX2V.Studio.exe")
         );
         assert_eq!(mirror_url("https://api.github.com/repos/x/y"), None);
+    }
+
+    fn sample_cnb_release_html() -> String {
+        let data = serde_json::json!({
+            "props": {
+                "pageProps": {
+                    "tagName": "v2.8.0",
+                    "releasesDetailData": {
+                        "release": {
+                            "tagRef": "refs/tags/v2.8.0",
+                            "title": "LightX2V Studio 2.8.0",
+                            "body": "CNB release notes",
+                            "publishedAt": "2026-12-30T08:16:54Z",
+                            "assets": [
+                                {"name": "en.json.br", "sizeInByte": 30379},
+                                {"name": "LightX2V Studio.exe", "sizeInByte": 15272960},
+                                {"name": "SHA256SUMS.txt", "sizeInByte": 440}
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        format!(
+            "<!DOCTYPE html><html><body><script id=\"__NEXT_DATA__\" type=\"application/json\">{}</script></body></html>",
+            data
+        )
+    }
+
+    #[test]
+    fn parses_cnb_release_html_and_builds_encoded_asset_urls() {
+        let html = sample_cnb_release_html();
+        let release = parse_cnb_release_html(&html).unwrap();
+        assert_eq!(release.tag_name, "v2.8.0");
+        assert_eq!(release.name, "LightX2V Studio 2.8.0");
+        assert_eq!(release.body, "CNB release notes");
+        assert_eq!(
+            release.html_url,
+            "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/tag/v2.8.0"
+        );
+        let exe = select_exe_asset(&release.assets).unwrap();
+        let exe_url = exe.browser_download_url.clone();
+        assert_eq!(exe.name, "LightX2V Studio.exe");
+        assert_eq!(exe.size, 15272960);
+        assert_eq!(
+            exe_url,
+            "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/download/v2.8.0/LightX2V%20Studio.exe"
+        );
+        let sums = select_sums_asset(&release.assets).unwrap();
+        assert_eq!(
+            sums.browser_download_url,
+            "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/download/v2.8.0/SHA256SUMS.txt"
+        );
+        let checked = checked_from_release(release, UpdateSource::Cnb).unwrap();
+        let exe_urls = checked.exe_download_urls();
+        assert_eq!(exe_urls[0], exe_url);
+        assert_eq!(
+            exe_urls[1],
+            "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.8.0/LightX2V.Studio.exe"
+        );
+        let sums_urls = checked.sums_download_urls();
+        assert_eq!(sums_urls[0], "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/download/v2.8.0/SHA256SUMS.txt");
+        assert_eq!(
+            sums_urls[1],
+            "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.8.0/SHA256SUMS.txt"
+        );
+    }
+
+    #[test]
+    fn github_primary_download_order_prefers_github_then_cnb_then_proxy() {
+        let release = parse_release_json(sample_release_json()).unwrap();
+        let checked = checked_from_release(release, UpdateSource::GitHub).unwrap();
+        let exe_urls = checked.exe_download_urls();
+        assert_eq!(
+            exe_urls,
+            vec![
+                "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.8.0/LightX2V.Studio.exe".to_string(),
+                "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/download/v2.8.0/LightX2V%20Studio.exe".to_string(),
+                "https://gh-proxy.com/https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.8.0/LightX2V.Studio.exe".to_string(),
+            ]
+        );
+        let sums_urls = checked.sums_download_urls();
+        assert_eq!(sums_urls.len(), 3);
+        assert_eq!(sums_urls[1], "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/download/v2.8.0/SHA256SUMS.txt");
+    }
+
+    #[test]
+    fn percent_encode_path_segment_escapes_spaces_and_keeps_unreserved() {
+        assert_eq!(percent_encode_segment("LightX2V Studio.exe"), "LightX2V%20Studio.exe");
+        assert_eq!(percent_encode_segment("v2.8.1"), "v2.8.1");
+        assert_eq!(percent_encode_segment("a_b-c.d~e"), "a_b-c.d~e");
     }
 }
