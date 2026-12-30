@@ -2,13 +2,9 @@
 /src-tauri/target/
 /src-tauri/gen/
 
-# Runtime state next to the portable executable
-/dist/LightX2V Studio.conf
-/dist/LightX2V Studio.conf.bak
-/dist/logs/
-/dist/skills/
-/dist/outputs/
-/dist/runtime/
+# Build outputs and downloaded runtime archive (published in GitHub Releases)
+/dist/
+/src-tauri/resources/python312-runtime.tar.xz
 
 # System / editor files
 .DS_Store

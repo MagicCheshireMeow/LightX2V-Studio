@@ -20,7 +20,7 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 - **技能库**：内置 5 个示例技能，支持从 ZIP 压缩包、GitHub 仓库、raw `SKILL.md` 或 `.skill.json` 链接安装。
 - **任务队列与日志**：队列调度、停止 / 重试 / 删除、命令预览、运行日志与作品侧车元数据。
 - **原生桌面体验**：系统托盘、单实例、关闭确认、Windows 原生任务栏进度、浅色 / 深色 / 跟随系统主题。
-- **多语言**：简体中文、English、繁體中文（外挂语言包位于 `dist\locales`）。
+- **多语言**：简体中文、English、繁體中文（外挂语言包由 Releases 提供，放在 `locales\` 目录）。
 
 ## 界面截图
 
@@ -41,19 +41,32 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 ## 下载与运行
 
-仓库的 `dist` 目录包含已构建好的 Windows 产物：
+构建产物不提交到源码仓库，统一发布在 [GitHub Releases](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/latest)。
+
+| Release 资产 | 大小 | 说明 |
+| --- | --- | --- |
+| `LightX2V-Studio-2.7.1-win-x64.exe` | 15,217,664 B | Windows x64 主程序（单文件，可直接运行） |
+| `en.json.br` | 30,155 B | English 语言包 |
+| `zh-TW.json.br` | 26,699 B | 繁體中文语言包 |
+| `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（与 2.7.1 内置版本一致） |
+| `python312-runtime.json` | 1,631 B | 运行时归档构建清单 |
+| `SHA256SUMS.txt` | — | 所有资产的 SHA-256 校验值 |
+
+下载后将主程序重命名为 `LightX2V Studio.exe`，并把需要的语言包放到同目录的 `locales\` 下：
 
 ```text
-dist/
-├── LightX2V Studio.exe       # 主程序
+LightX2V Studio/
+├── LightX2V Studio.exe
 └── locales/
     ├── en.json.br            # 英文语言包
     └── zh-TW.json.br         # 繁体中文语言包
 ```
 
-双击 `dist\LightX2V Studio.exe` 即可运行。首次运行时应用会在自身目录创建配置、日志、输出与技能目录，便携模式下配置保存在同目录的 `LightX2V Studio.conf`（TOML）；若当前目录不可写，则回退到 `%APPDATA%\LightX2V Studio`。
+简体中文已内置于主程序，无需额外语言包。双击 `LightX2V Studio.exe` 即可运行，首次运行时应用会在自身目录创建配置、日志、输出与技能目录，便携模式下配置保存在同目录的 `LightX2V Studio.conf`（TOML）；若当前目录不可写，则回退到 `%APPDATA%\LightX2V Studio`。
 
-`dist\LightX2V Studio.exe` 的 SHA-256：
+`python312-runtime-3.12.16-trimA-v1.tar.xz` 单独提供为离线备用或后续按需下载资产；2.7.1 主程序首次运行会自动解压内置的同版本运行时，也可用于从源码构建时补齐资源。
+
+`LightX2V-Studio-2.7.1-win-x64.exe` 的 SHA-256：
 
 ```text
 CF487D6C4EA20D7519321EC0CD7B824717E34EDE7EB58BA026F0E4EA1526D18B
@@ -76,7 +89,11 @@ cd LightX2V-Studio
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-`build.ps1` 会执行 `cargo test --lib` 与 `cargo build --release --features custom-protocol`，并将生成的 exe 复制到 `dist\LightX2V Studio.exe`。如果本机安装了 Node.js，还会重新压缩 `dist\locales\*.json.br`。
+`build.ps1` 会：
+
+1. 如果缺少 `src-tauri\resources\python312-runtime.tar.xz`，自动从 Release 下载 `python312-runtime-3.12.16-trimA-v1.tar.xz` 并校验大小与 SHA-256；
+2. 执行 `cargo test --lib` 与 `cargo build --release --features custom-protocol`；
+3. 将生成的 exe 复制到 `dist\LightX2V Studio.exe`；如果本机安装了 Node.js，还会重新压缩 `dist\locales\*.json.br`。
 
 跳过测试：
 
@@ -84,9 +101,11 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -SkipTests
 ```
 
-也可以直接调用 Cargo：
+也可以手动准备好运行时归档后直接调用 Cargo：
 
 ```powershell
+# 将 Release 中的 python312-runtime-3.12.16-trimA-v1.tar.xz
+# 放到 src-tauri\resources\python312-runtime.tar.xz 并校验 SHA-256
 cd src-tauri
 cargo test --lib
 cargo build --release --features custom-protocol
@@ -99,19 +118,20 @@ cargo build --release --features custom-protocol
 ├── frontend/                   # 静态界面（HTML / CSS / JS / 语言包 / 图标）
 ├── src-tauri/                  # Rust 后端与 Tauri 配置
 │   ├── src/                    # 配置、引擎安装、队列、技能、资产等模块
-│   ├── resources/              # 精简 Python 运行时归档与清单
+│   ├── resources/              # 精简 Python 运行时清单（归档在构建时从 Release 获取）
 │   ├── scripts/                # Python 运行时裁剪、Singularity 预处理脚本
 │   ├── icons/                  # 应用图标
 │   ├── capabilities/           # Tauri 权限配置
 │   ├── Cargo.toml
 │   ├── Cargo.lock
 │   └── tauri.conf.json
-├── dist/                       # Windows 构建产物与语言包
 ├── screenshots/                # README 展示截图
 ├── tools/                      # 语言包压缩辅助脚本
-├── build.ps1                   # 一键构建脚本
+├── build.ps1                   # 一键构建脚本（自动获取并校验运行时归档）
 └── README.md
 ```
+
+`dist/` 与 `src-tauri/resources/python312-runtime.tar.xz` 属于构建产物，已加入 `.gitignore`，不提交到仓库。
 
 ## 配置与数据目录
 
@@ -131,7 +151,7 @@ cargo build --release --features custom-protocol
 
 - 内嵌的 Python 仅包含 CPython 3.12.16 解释器与标准库，不包含 PyTorch 或 LightX2V 第三方依赖；这些依赖在安装引擎时按所选后端安装到独立虚拟环境。
 - 内置 Python 解压使用 Windows 自带的 `tar.exe`（需支持 `.xz`，Windows 10 1803+ 与 Windows 11 自带）。
-- 模型权重、引擎源码与依赖包均不随仓库分发，需要联网下载或手动指定本地路径。
+- 模型权重、引擎源码与依赖包均不随仓库或 Release 分发，需要联网下载或手动指定本地路径。
 - 本仓库当前主要面向 Windows；macOS / Linux 未做运行验证。
 - 生成的模型内容和第三方模型行为由对应上游项目及其许可协议约束。
 
