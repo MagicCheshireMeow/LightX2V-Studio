@@ -1,0 +1,1508 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::Command;
+
+use crate::command::{self, EnvVar, GenerationRequest};
+use crate::constants;
+use crate::downloads::{self, DownloadJob};
+use crate::log;
+use crate::prep;
+use crate::process::{self, hide_console};
+use crate::queue::{self, QueueTask};
+use crate::util::{self, now_ms, quote_win_arg, safe_id};
+
+#[derive(Clone, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    pub seq: u64,
+    pub ts: i64,
+    pub stream: String,
+    pub line: String,
+}
+
+#[derive(Clone, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentRun {
+    pub task_id: String,
+    /// generate | download | prep
+    pub kind: String,
+    pub name: String,
+    pub pid: Option<u32>,
+    pub started_at: i64,
+    pub output_path: String,
+    #[serde(skip)]
+    stop_requested: bool,
+}
+
+#[derive(Clone, Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStatePayload {
+    /// started | success | failed | cancelled
+    pub state: String,
+    pub task_id: String,
+    pub kind: String,
+    pub name: String,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub exit_code: Option<i32>,
+    pub error: String,
+    pub output_path: String,
+    pub output_exists: bool,
+    pub output_size: u64,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RunLogPayload {
+    pub task_id: String,
+    pub seq: u64,
+    pub ts: i64,
+    pub stream: String,
+    pub line: String,
+}
+
+#[derive(Clone, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuePayload {
+    pub tasks: Vec<QueueTask>,
+    pub current: Option<CurrentRun>,
+    pub queued_count: usize,
+    pub running_count: usize,
+}
+
+#[derive(Clone, Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepProgressPayload {
+    /// convert | cache | done
+    pub stage: String,
+    pub percent: u32,
+    pub detail: String,
+    pub task_id: String,
+}
+
+#[derive(Clone, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStateView {
+    pub current: Option<CurrentRun>,
+    pub log_tail: Vec<LogLine>,
+    pub seq: u64,
+}
+
+struct Inner {
+    tasks: Vec<QueueTask>,
+    current: Option<CurrentRun>,
+    log_tail: Vec<LogLine>,
+    next_seq: u64,
+    /// 2.6.0：模型下载任务（持久化到 download-tasks.json）
+    downloads: Vec<DownloadJob>,
+}
+
+struct LaunchSpec {
+    task_id: String,
+    kind: String,
+    name: String,
+    program: String,
+    args: Vec<String>,
+    cwd: String,
+    envs: Vec<EnvVar>,
+    display: String,
+    output_path: String,
+}
+
+pub struct Runtime {
+    app: AppHandle,
+    data_dir: PathBuf,
+    queue_path: PathBuf,
+    downloads_path: PathBuf,
+    /// 启动时解析好的 Python / 引擎目录，供自动续传使用
+    resume_ctx: std::sync::Mutex<(String, String)>,
+    /// 供退出时同步结束子进程使用的当前 PID 副本。
+    current_pid: std::sync::Mutex<Option<u32>>,
+    inner: tokio::sync::Mutex<Inner>,
+}
+
+impl Runtime {
+    pub fn new(app: AppHandle) -> Arc<Runtime> {
+        let queue_path = constants::queue_path();
+        let downloads_path = downloads::downloads_path();
+        let data_dir = constants::data_dir().clone();
+        let tasks = queue::restore_interrupted(&queue_path);
+        let download_jobs = downloads::restore_interrupted(&downloads_path);
+        Arc::new(Runtime {
+            app,
+            data_dir,
+            queue_path,
+            downloads_path,
+            resume_ctx: std::sync::Mutex::new((String::new(), String::new())),
+            current_pid: std::sync::Mutex::new(None),
+            inner: tokio::sync::Mutex::new(Inner {
+                tasks,
+                current: None,
+                log_tail: Vec::new(),
+                next_seq: 1,
+                downloads: download_jobs,
+            }),
+        })
+    }
+
+    pub fn set_resume_ctx(&self, python: String, lx_dir: String) {
+        if let Ok(mut g) = self.resume_ctx.lock() {
+            *g = (python, lx_dir);
+        }
+    }
+
+    fn resume_ctx(&self) -> (String, String) {
+        self.resume_ctx
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|p| p.into_inner().clone())
+    }
+
+    fn persist_downloads(&self, jobs: &[DownloadJob]) {
+        if let Err(err) = downloads::save(&self.downloads_path, jobs) {
+            log::app_log(&format!("downloads: 保存失败 {}", err));
+        }
+    }
+
+    fn emit_downloads(&self, jobs: &[DownloadJob]) {
+        let _ = self.app.emit("download-jobs", serde_json::json!({ "jobs": jobs }));
+    }
+
+    pub async fn download_jobs(&self) -> Vec<DownloadJob> {
+        let inner = self.inner.lock().await;
+        inner.downloads.clone()
+    }
+
+    /// 应用退出时调用：结束仍在运行的子进程树。
+    pub fn kill_current_blocking(&self) {
+        let pid = self
+            .current_pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(pid) = pid {
+            process::kill_tree(pid);
+        }
+    }
+
+    fn persist(&self, tasks: &[QueueTask]) {
+        if let Err(err) = queue::save(&self.queue_path, tasks) {
+            log::app_log(&format!("queue: 保存失败 {}", err));
+        }
+    }
+
+    fn build_queue_payload(inner: &Inner) -> QueuePayload {
+        let mut tasks = inner.tasks.clone();
+        queue::refresh_output_meta(&mut tasks);
+        QueuePayload {
+            queued_count: tasks.iter().filter(|t| t.status == queue::STATUS_QUEUED).count(),
+            running_count: tasks.iter().filter(|t| t.status == queue::STATUS_RUNNING).count(),
+            tasks,
+            current: inner.current.clone(),
+        }
+    }
+
+    fn emit_queue(&self, inner: &Inner) {
+        let payload = Self::build_queue_payload(inner);
+        let _ = self.app.emit("queue-updated", payload);
+    }
+
+    pub async fn queue_payload(&self) -> QueuePayload {
+        let inner = self.inner.lock().await;
+        Self::build_queue_payload(&inner)
+    }
+
+    pub async fn run_state_view(&self) -> RunStateView {
+        let inner = self.inner.lock().await;
+        let tail_start = inner.log_tail.len().saturating_sub(400);
+        RunStateView {
+            current: inner.current.clone(),
+            log_tail: inner.log_tail[tail_start..].to_vec(),
+            seq: inner.next_seq,
+        }
+    }
+
+    fn spawn_schedule_next(self: &Arc<Self>) {
+        let rt = self.clone();
+        let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(async move {
+                Runtime::schedule_next(rt).await;
+            });
+        tauri::async_runtime::spawn(fut);
+    }
+
+    pub async fn restore_and_schedule(self: &Arc<Self>) {
+        {
+            let inner = self.inner.lock().await;
+            self.emit_queue(&inner);
+        }
+        Runtime::schedule_next(self.clone()).await;
+    }
+
+    /// 空闲时取出队首 queued 任务并启动。由入队 / 结束 / 启动恢复调用。
+    /// 2.6.0：若没有排队任务，则自动续传上次退出时中断（interrupted）的下载（paused 不会被自动恢复）。
+    pub async fn schedule_next(self: Arc<Self>) {
+        let next: Option<(String, GenerationRequest)> = {
+            let mut inner = self.inner.lock().await;
+            if inner.current.is_some() {
+                return;
+            }
+            let idx_opt = inner.tasks.iter().position(|t| t.status == queue::STATUS_QUEUED);
+            match idx_opt {
+                Some(idx) => {
+                    let started_at = now_ms();
+                    inner.tasks[idx].status = queue::STATUS_RUNNING.to_string();
+                    inner.tasks[idx].started_at = Some(started_at);
+                    let id = inner.tasks[idx].id.clone();
+                    let snap = inner.tasks[idx].snapshot.clone();
+                    let name = inner.tasks[idx].name.clone();
+                    let output_path = inner.tasks[idx].output_path.clone();
+                    // 先占位 current，避免在构建参数 / 启动进程的窗口期内重复派发下一个任务
+                    inner.current = Some(CurrentRun {
+                        task_id: id.clone(),
+                        kind: "generate".to_string(),
+                        name,
+                        pid: None,
+                        started_at,
+                        output_path,
+                        stop_requested: false,
+                    });
+                    self.persist(&inner.tasks);
+                    self.emit_queue(&inner);
+                    Some((id, snap))
+                }
+                None => None,
+            }
+        };
+        if let Some((task_id, req)) = next {
+            self.start_generation(task_id, req).await;
+            return;
+        }
+        // 无排队任务：检查是否有「上次退出时中断」的下载任务，自动断点续传
+        let auto_resume: Option<(String, Vec<DownloadJob>)> = {
+            let mut inner = self.inner.lock().await;
+            if inner.current.is_some() {
+                return;
+            }
+            let idx = inner.downloads.iter().position(|j| j.status == downloads::STATUS_INTERRUPTED);
+            match idx {
+                Some(i) => {
+                    let now = now_ms();
+                    inner.downloads[i].status = downloads::STATUS_RUNNING.to_string();
+                    inner.downloads[i].task_id = inner.downloads[i].id.clone();
+                    inner.downloads[i].error.clear();
+                    inner.downloads[i].detail = "正在自动续传上次中断的下载…".to_string();
+                    inner.downloads[i].updated_at = now;
+                    self.persist_downloads(&inner.downloads);
+                    Some((inner.downloads[i].id.clone(), inner.downloads.clone()))
+                }
+                None => None,
+            }
+        };
+        if let Some((id, jobs)) = auto_resume {
+            self.emit_downloads(&jobs);
+            let (python, lx_dir) = self.resume_ctx();
+            log::app_log(&format!("downloads: 自动续传 {}（python={}）", id, python));
+            if let Err(err) = self.clone().launch_download_job(&id, &python, &lx_dir).await {
+                let snap = {
+                    let mut inner = self.inner.lock().await;
+                    if let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) {
+                        job.status = downloads::STATUS_FAILED.to_string();
+                        job.error = err.clone();
+                        job.detail = err.clone();
+                        job.updated_at = now_ms();
+                    }
+                    self.persist_downloads(&inner.downloads);
+                    inner.downloads.clone()
+                };
+                self.emit_downloads(&snap);
+                log::app_log(&format!("downloads: 自动续传失败 {}: {}", id, err));
+                // 该任务已标记 failed，继续尝试队列里其它 interrupted 下载
+                self.spawn_schedule_next();
+            }
+        }
+    }
+
+    async fn start_generation(self: Arc<Self>, task_id: String, req: GenerationRequest) {
+        let build = command::build(&req, &self.data_dir);
+        if !build.ok {
+            let msg = build.errors.join("；");
+            self.finalize_without_run(&task_id, &msg, &build.output_path).await;
+            return;
+        }
+        let log_file = constants::logs_dir().join(format!("run-{}.log", safe_id(&task_id)));
+        log::append_run_line(
+            &log_file,
+            &format!(
+                "[LightX2V Studio] {} | task_id={} | model_cls={} | task={}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                task_id,
+                req.model_cls,
+                req.task
+            ),
+        );
+        log::append_run_line(&log_file, &format!("[LightX2V Studio] 命令: {}", build.display));
+        log::append_run_line(&log_file, &format!("[LightX2V Studio] 工作目录: {}", build.cwd));
+        {
+            let mut inner = self.inner.lock().await;
+            if let Some(task) = inner.tasks.iter_mut().find(|t| t.id == task_id) {
+                task.log_file = log_file.to_string_lossy().to_string();
+                task.output_path = build.output_path.clone();
+            }
+            self.persist(&inner.tasks);
+        }
+        let name = if build.output_name.is_empty() {
+            req.output_name.clone()
+        } else {
+            build.output_name.clone()
+        };
+        let spec = LaunchSpec {
+            task_id: task_id.clone(),
+            kind: "generate".to_string(),
+            name,
+            program: build.program.clone(),
+            args: build.args.clone(),
+            cwd: build.cwd.clone(),
+            envs: build.env_vars.clone(),
+            display: build.display.clone(),
+            output_path: build.output_path.clone(),
+        };
+        if let Err(err) = self.clone().launch(spec).await {
+            self.finalize_without_run(&task_id, &format!("启动推理进程失败：{}", err), &build.output_path)
+                .await;
+        }
+    }
+
+    async fn finalize_without_run(self: &Arc<Self>, task_id: &str, error: &str, output_path: &str) {
+        {
+            let mut inner = self.inner.lock().await;
+            let mut emitted: Option<RunStatePayload> = None;
+            if let Some(task) = inner.tasks.iter_mut().find(|t| t.id == task_id) {
+                task.status = queue::STATUS_FAILED.to_string();
+                task.ended_at = Some(now_ms());
+                task.error = error.to_string();
+                if task.output_path.is_empty() {
+                    task.output_path = output_path.to_string();
+                }
+                emitted = Some(RunStatePayload {
+                    state: "failed".to_string(),
+                    task_id: task_id.to_string(),
+                    kind: "generate".to_string(),
+                    name: task.name.clone(),
+                    started_at: task.started_at.unwrap_or_else(now_ms),
+                    ended_at: Some(now_ms()),
+                    exit_code: None,
+                    error: error.to_string(),
+                    output_path: task.output_path.clone(),
+                    output_exists: false,
+                    output_size: 0,
+                    cancelled: false,
+                });
+            }
+            if inner.current.as_ref().map(|c| c.task_id == task_id).unwrap_or(false) {
+                inner.current = None;
+            }
+            *self
+                .current_pid
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            self.persist(&inner.tasks);
+            self.emit_queue(&inner);
+            if let Some(payload) = emitted {
+                let _ = self.app.emit("run-state", payload);
+            }
+        }
+        self.spawn_schedule_next();
+    }
+
+    async fn launch(self: Arc<Self>, spec: LaunchSpec) -> Result<(), String> {
+        let mut cmd = Command::new(&spec.program);
+        cmd.args(&spec.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if !spec.cwd.is_empty() {
+            cmd.current_dir(&spec.cwd);
+        }
+        for ev in &spec.envs {
+            cmd.env(&ev.key, &ev.value);
+        }
+        hide_console(&mut cmd);
+        let mut child = cmd.spawn().map_err(|e| format!("{}: {}", spec.program, e))?;
+        let pid = child.id();
+        let started_at = now_ms();
+        let stdout = child.stdout.take().ok_or_else(|| "无法捕获 stdout".to_string())?;
+        let stderr = child.stderr.take().ok_or_else(|| "无法捕获 stderr".to_string())?;
+
+        let stop_requested = {
+            let mut inner = self.inner.lock().await;
+            let stop_requested = inner
+                .current
+                .as_ref()
+                .map(|c| c.stop_requested)
+                .unwrap_or(false);
+            inner.current = Some(CurrentRun {
+                task_id: spec.task_id.clone(),
+                kind: spec.kind.clone(),
+                name: spec.name.clone(),
+                pid,
+                started_at,
+                output_path: spec.output_path.clone(),
+                stop_requested,
+            });
+            inner.log_tail.clear();
+            inner.next_seq = 1;
+            self.emit_queue(&inner);
+            stop_requested
+        };
+        *self
+            .current_pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = pid;
+        if stop_requested {
+            // 启动窗口期内用户已点击停止
+            if let Some(p) = pid {
+                process::kill_tree(p);
+            }
+        }
+
+        let started_payload = RunStatePayload {
+            state: "started".to_string(),
+            task_id: spec.task_id.clone(),
+            kind: spec.kind.clone(),
+            name: spec.name.clone(),
+            started_at,
+            ended_at: None,
+            exit_code: None,
+            error: String::new(),
+            output_path: spec.output_path.clone(),
+            output_exists: false,
+            output_size: 0,
+            cancelled: false,
+        };
+        let _ = self.app.emit("run-state", started_payload);
+        log::app_log(&format!(
+            "run:start kind={} id={} pid={:?} cmd={}",
+            spec.kind, spec.task_id, pid, spec.display
+        ));
+
+        let rt = self.clone();
+        let log_file = constants::logs_dir().join(format!("run-{}.log", safe_id(&spec.task_id)));
+        let monitor: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(async move {
+                let task_id = spec.task_id.clone();
+                let kind = spec.kind.clone();
+
+                let rt_out = rt.clone();
+                let tid_out = task_id.clone();
+                let log_out = log_file.clone();
+                let out_task = tauri::async_runtime::spawn(async move {
+                    pump_reader(stdout, "stdout", tid_out, rt_out, log_out).await;
+                });
+
+                let rt_err = rt.clone();
+                let tid_err = task_id.clone();
+                let log_err = log_file.clone();
+                let err_task = tauri::async_runtime::spawn(async move {
+                    pump_reader(stderr, "stderr", tid_err, rt_err, log_err).await;
+                });
+
+                let wait_res = child.wait().await;
+                let _ = out_task.await;
+                let _ = err_task.await;
+                rt.finish_run(&task_id, &kind, wait_res).await;
+            });
+        tauri::async_runtime::spawn(monitor);
+        Ok(())
+    }
+
+    async fn on_log_line(&self, task_id: &str, stream: &str, line: String, log_file: &PathBuf) {
+        // 2.6.0 模型下载进度：解析 tqdm 百分比，持久化到下载任务并通知前端。
+        // 百分比没有前进的重复进度行直接丢弃，避免日志与界面被刷屏。
+        if task_id.starts_with("dl-") {
+            if let Some(pct) = downloads::parse_percent(&line) {
+                let (advanced, jobs_snap) = {
+                    let mut inner = self.inner.lock().await;
+                    if let Some(job) = inner.downloads.iter_mut().find(|j| j.task_id == task_id && j.status == downloads::STATUS_RUNNING) {
+                        let new_pct = downloads::advance_progress(job.progress, pct);
+                        let advanced = new_pct > job.progress;
+                        if advanced {
+                            job.progress = new_pct;
+                            job.detail = line.chars().take(160).collect::<String>();
+                            job.updated_at = now_ms();
+                            self.persist_downloads(&inner.downloads);
+                        }
+                        (Some(advanced), if advanced { Some(inner.downloads.clone()) } else { None })
+                    } else {
+                        (None, None)
+                    }
+                };
+                if let Some(snap) = jobs_snap {
+                    self.emit_downloads(&snap);
+                }
+                if advanced == Some(false) {
+                    return;
+                }
+            }
+        }
+        // 准备脚本的进度协议行：转换成前端进度事件，不写入运行日志，避免刷屏。
+        if let Some((stage, percent, detail)) = parse_prep_progress(&line) {
+            let _ = self.app.emit(
+                "prep-progress",
+                PrepProgressPayload {
+                    stage,
+                    percent,
+                    detail,
+                    task_id: task_id.to_string(),
+                },
+            );
+            return;
+        }
+        if line.starts_with("PREP_STAGE ") || line.starts_with("PREP_DONE ") {
+            return;
+        }
+        log::append_run_line(log_file, &line);
+        let ts = now_ms();
+        let payload = {
+            let mut inner = self.inner.lock().await;
+            let seq = inner.next_seq;
+            inner.next_seq += 1;
+            inner.log_tail.push(LogLine {
+                seq,
+                ts,
+                stream: stream.to_string(),
+                line: line.clone(),
+            });
+            if inner.log_tail.len() > 5000 {
+                let drain = inner.log_tail.len() - 5000;
+                inner.log_tail.drain(0..drain);
+            }
+            RunLogPayload {
+                task_id: task_id.to_string(),
+                seq,
+                ts,
+                stream: stream.to_string(),
+                line,
+            }
+        };
+        let _ = self.app.emit("run-log", payload);
+    }
+
+    async fn finish_run(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: &str,
+        wait_res: Result<std::process::ExitStatus, std::io::Error>,
+    ) {
+        let ended_at = now_ms();
+        let (cancelled, name, started_at, output_path_hint) = {
+            let inner = self.inner.lock().await;
+            match &inner.current {
+                Some(cur) => (
+                    cur.stop_requested,
+                    cur.name.clone(),
+                    cur.started_at,
+                    cur.output_path.clone(),
+                ),
+                None => (false, String::new(), ended_at, String::new()),
+            }
+        };
+        let (exit_code, mut error) = match &wait_res {
+            Ok(status) => (status.code(), String::new()),
+            Err(err) => (None, format!("等待进程结束失败：{}", err)),
+        };
+        let mut status = if cancelled {
+            "cancelled".to_string()
+        } else if exit_code == Some(0) && error.is_empty() {
+            "success".to_string()
+        } else {
+            "failed".to_string()
+        };
+        if status == "cancelled" {
+            error = "已手动停止".to_string();
+        } else if status == "failed" && error.is_empty() {
+            let what = if kind == "prep" { "准备流程" } else { "推理进程" };
+            error = format!(
+                "{}退出码 {}（详见运行日志）",
+                what,
+                exit_code.map(|c| c.to_string()).unwrap_or_else(|| "未知".to_string())
+            );
+        }
+
+        let mut output_path = String::new();
+        let mut out_exists = false;
+        let mut out_size = 0u64;
+        // 2.0：生成成功时写作品侧车元数据（资产中心「载入参数」/ 舞台使用）。
+        let mut meta_job: Option<(String, String, GenerationRequest)> = None;
+
+        if kind == "generate" {
+            {
+                let mut inner = self.inner.lock().await;
+                if let Some(task) = inner.tasks.iter_mut().find(|t| t.id == task_id) {
+                    output_path = if task.output_path.is_empty() {
+                        output_path_hint
+                    } else {
+                        task.output_path.clone()
+                    };
+                    if let Ok(meta) = fs::metadata(&output_path) {
+                        if meta.is_file() {
+                            out_exists = true;
+                            out_size = meta.len();
+                        }
+                    }
+                    if status == "success" && !out_exists {
+                        status = "failed".to_string();
+                        error = format!("进程正常退出（退出码 0），但未找到输出文件：{}", output_path);
+                    }
+                    task.status = status.clone();
+                    task.ended_at = Some(ended_at);
+                    task.exit_code = exit_code;
+                    task.error = error.clone();
+                    task.output_exists = out_exists;
+                    task.output_size = out_size;
+                    if status == "success" && out_exists {
+                        meta_job = Some((output_path.clone(), task.name.clone(), task.snapshot.clone()));
+                    }
+                }
+                inner.current = None;
+                *self
+                    .current_pid
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                self.persist(&inner.tasks);
+                self.emit_queue(&inner);
+            }
+            if let Some((out, name, req)) = meta_job {
+                if let Err(err) = crate::works::write_work_meta(&out, &name, &req) {
+                    let _ = log::app_log(&format!("works: 写入作品元数据失败 {}: {}", out, err));
+                }
+            }
+        } else {
+            output_path = output_path_hint;
+            if let Ok(meta) = fs::metadata(&output_path) {
+                if meta.is_dir() {
+                    out_exists = true;
+                }
+            }
+            let mut dl_snapshot: Option<Vec<DownloadJob>> = None;
+            {
+                let mut inner = self.inner.lock().await;
+                if kind == "download" {
+                    if let Some(job) = inner.downloads.iter_mut().find(|j| j.task_id == task_id) {
+                        downloads::apply_terminal(job, &status, &error, ended_at);
+                        self.persist_downloads(&inner.downloads);
+                        dl_snapshot = Some(inner.downloads.clone());
+                    }
+                }
+                inner.current = None;
+                *self
+                    .current_pid
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                self.emit_queue(&inner);
+            }
+            if let Some(snap) = dl_snapshot {
+                self.emit_downloads(&snap);
+            }
+        }
+
+        let payload = RunStatePayload {
+            state: status,
+            task_id: task_id.to_string(),
+            kind: kind.to_string(),
+            name,
+            started_at,
+            ended_at: Some(ended_at),
+            exit_code,
+            error,
+            output_path,
+            output_exists: out_exists,
+            output_size: out_size,
+            cancelled,
+        };
+        let _ = self.app.emit("run-state", payload);
+        log::app_log(&format!(
+            "run:finish kind={} id={} exit={:?} cancelled={}",
+            kind, task_id, exit_code, cancelled
+        ));
+        self.spawn_schedule_next();
+    }
+
+    pub async fn stop_current(&self) -> Result<(), String> {
+        let pid = {
+            let mut inner = self.inner.lock().await;
+            let Some(cur) = inner.current.as_mut() else {
+                return Err("当前没有正在运行的任务".to_string());
+            };
+            cur.stop_requested = true;
+            cur.pid
+        };
+        if let Some(pid) = pid {
+            process::kill_tree(pid);
+        }
+        log::app_log("run:stop requested");
+        Ok(())
+    }
+
+    pub async fn enqueue(self: &Arc<Self>, req: GenerationRequest, front: bool) -> Result<QueueTask, String> {
+        let build = command::build(&req, &self.data_dir);
+        if !build.ok {
+            return Err(build.errors.join("；"));
+        }
+        let task = QueueTask {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: if build.output_name.is_empty() {
+                req.output_name.clone()
+            } else {
+                build.output_name.clone()
+            },
+            status: queue::STATUS_QUEUED.to_string(),
+            snapshot: req,
+            created_at: now_ms(),
+            started_at: None,
+            ended_at: None,
+            exit_code: None,
+            error: String::new(),
+            output_path: build.output_path.clone(),
+            log_file: String::new(),
+            output_exists: false,
+            output_size: 0,
+        };
+        {
+            let mut inner = self.inner.lock().await;
+            if front {
+                inner.tasks.insert(0, task.clone());
+            } else {
+                inner.tasks.push(task.clone());
+            }
+            self.persist(&inner.tasks);
+            self.emit_queue(&inner);
+        }
+        Runtime::schedule_next(self.clone()).await;
+        Ok(task)
+    }
+
+    pub async fn run_now(self: &Arc<Self>, req: GenerationRequest) -> Result<QueueTask, String> {
+        {
+            let inner = self.inner.lock().await;
+            if let Some(cur) = &inner.current {
+                return Err(format!("当前有任务正在运行（{}），请改用「加入队列」", cur.name));
+            }
+        }
+        self.enqueue(req, true).await
+    }
+
+    pub async fn cancel_task(self: &Arc<Self>, task_id: &str) -> Result<(), String> {
+        let mut kill_pid: Option<u32> = None;
+        let mut changed = false;
+        {
+            let mut inner = self.inner.lock().await;
+            let is_current = inner
+                .current
+                .as_ref()
+                .map(|c| c.task_id == task_id)
+                .unwrap_or(false);
+            if is_current {
+                if let Some(cur) = inner.current.as_mut() {
+                    cur.stop_requested = true;
+                    kill_pid = cur.pid;
+                }
+            } else if let Some(task) = inner.tasks.iter_mut().find(|t| t.id == task_id) {
+                match task.status.as_str() {
+                    queue::STATUS_QUEUED => {
+                        task.status = queue::STATUS_CANCELLED.to_string();
+                        task.ended_at = Some(now_ms());
+                        task.error = "已取消".to_string();
+                        changed = true;
+                    }
+                    queue::STATUS_RUNNING => {
+                        return Err("任务正在启动，请稍后重试".to_string());
+                    }
+                    _ => return Err("该任务已结束，无需取消".to_string()),
+                }
+            } else {
+                return Err("任务不存在".to_string());
+            }
+            if changed {
+                self.persist(&inner.tasks);
+                self.emit_queue(&inner);
+            }
+        }
+        if let Some(pid) = kill_pid {
+            process::kill_tree(pid);
+            log::app_log(&format!("run:stop requested id={}", task_id));
+        }
+        Ok(())
+    }
+
+    pub async fn delete_task(self: &Arc<Self>, task_id: &str) -> Result<(), String> {
+        let mut inner = self.inner.lock().await;
+        if inner
+            .current
+            .as_ref()
+            .map(|c| c.task_id == task_id)
+            .unwrap_or(false)
+        {
+            return Err("运行中的任务请先停止后再删除".to_string());
+        }
+        let Some(pos) = inner.tasks.iter().position(|t| t.id == task_id) else {
+            return Err("任务不存在".to_string());
+        };
+        if inner.tasks[pos].status == queue::STATUS_RUNNING {
+            return Err("运行中的任务请先停止后再删除".to_string());
+        }
+        inner.tasks.remove(pos);
+        self.persist(&inner.tasks);
+        self.emit_queue(&inner);
+        Ok(())
+    }
+
+    pub async fn retry_task(self: &Arc<Self>, task_id: &str) -> Result<QueueTask, String> {
+        let new_task = {
+            let mut inner = self.inner.lock().await;
+            let Some(src) = inner.tasks.iter().find(|t| t.id == task_id).cloned() else {
+                return Err("任务不存在".to_string());
+            };
+            if !matches!(src.status.as_str(), "failed" | "cancelled") {
+                return Err("仅失败或已取消的任务可以重试".to_string());
+            }
+            let task = QueueTask {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: src.name.clone(),
+                status: queue::STATUS_QUEUED.to_string(),
+                snapshot: src.snapshot.clone(),
+                created_at: now_ms(),
+                started_at: None,
+                ended_at: None,
+                exit_code: None,
+                error: String::new(),
+                output_path: src.output_path.clone(),
+                log_file: String::new(),
+                output_exists: false,
+                output_size: 0,
+            };
+            inner.tasks.push(task.clone());
+            self.persist(&inner.tasks);
+            self.emit_queue(&inner);
+            task
+        };
+        Runtime::schedule_next(self.clone()).await;
+        Ok(new_task)
+    }
+
+    pub async fn clear_finished(self: &Arc<Self>) -> usize {
+        let removed;
+        {
+            let mut inner = self.inner.lock().await;
+            let before = inner.tasks.len();
+            inner
+                .tasks
+                .retain(|t| matches!(t.status.as_str(), "queued" | "running"));
+            removed = before - inner.tasks.len();
+            if removed > 0 {
+                self.persist(&inner.tasks);
+                self.emit_queue(&inner);
+            }
+        }
+        removed
+    }
+
+    pub async fn task_log(&self, task_id: &str) -> String {
+        {
+            let inner = self.inner.lock().await;
+            if let Some(cur) = &inner.current {
+                if cur.task_id == task_id {
+                    return inner
+                        .log_tail
+                        .iter()
+                        .map(|l| l.line.clone())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+            }
+        }
+        let path = constants::logs_dir().join(format!("run-{}.log", safe_id(task_id)));
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                let lines: Vec<&str> = text.lines().collect();
+                let start = lines.len().saturating_sub(4000);
+                lines[start..].join("\n")
+            }
+            Err(_) => String::new(),
+        }
+    }
+
+    async fn mark_download_failed(&self, id: &str, err: &str) {
+        let snap = {
+            let mut inner = self.inner.lock().await;
+            if let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) {
+                job.status = downloads::STATUS_FAILED.to_string();
+                job.error = err.to_string();
+                job.detail = err.to_string();
+                job.updated_at = now_ms();
+            }
+            self.persist_downloads(&inner.downloads);
+            inner.downloads.clone()
+        };
+        self.emit_downloads(&snap);
+    }
+
+    /// 暂停模型下载：保留任务与未完成文件，可随时「继续下载」从断点续传。
+    pub async fn pause_download(&self, id: &str) -> Result<(), String> {
+        let (kill_pid, snap) = {
+            let mut inner = self.inner.lock().await;
+            let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) else {
+                return Err("下载任务不存在".to_string());
+            };
+            match job.status.as_str() {
+                downloads::STATUS_PAUSED => return Ok(()),
+                downloads::STATUS_COMPLETED => return Err("该下载任务已完成，无需暂停".to_string()),
+                downloads::STATUS_RUNNING | downloads::STATUS_INTERRUPTED | downloads::STATUS_FAILED => {}
+                _ => return Err("该下载任务当前无法暂停".to_string()),
+            }
+            job.status = downloads::STATUS_PAUSED.to_string();
+            job.error.clear();
+            job.detail = "已暂停，已下载部分保留，可继续下载".to_string();
+            job.updated_at = now_ms();
+            let pid = if inner
+                .current
+                .as_ref()
+                .map(|c| c.kind == "download" && c.task_id == id)
+                .unwrap_or(false)
+            {
+                if let Some(cur) = inner.current.as_mut() {
+                    cur.stop_requested = true;
+                }
+                inner.current.as_ref().and_then(|c| c.pid)
+            } else {
+                None
+            };
+            self.persist_downloads(&inner.downloads);
+            (pid, inner.downloads.clone())
+        };
+        self.emit_downloads(&snap);
+        if let Some(pid) = kill_pid {
+            process::kill_tree(pid);
+        }
+        log::app_log(&format!("downloads: pause requested id={}", id));
+        Ok(())
+    }
+
+    /// 继续 / 重试一个已暂停、中断或失败的下载任务（从断点续传）。
+    pub async fn resume_download(
+        self: &Arc<Self>,
+        id: &str,
+        python_exe: &str,
+        lx_dir: &str,
+    ) -> Result<(), String> {
+        let py = python_exe.trim();
+        if py.is_empty() {
+            return Err("未找到 Python 解释器：请先在「环境与设置」中配置 LightX2V 环境".to_string());
+        }
+        let snap = {
+            let mut inner = self.inner.lock().await;
+            if let Some(cur) = &inner.current {
+                return Err(format!("当前有任务正在运行（{}），请等待结束或先暂停后再继续下载", cur.name));
+            }
+            let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) else {
+                return Err("下载任务不存在".to_string());
+            };
+            match job.status.as_str() {
+                downloads::STATUS_RUNNING => return Err("该模型正在下载中".to_string()),
+                downloads::STATUS_COMPLETED => return Err("该下载已完成；如需重新下载请点击「重新下载」".to_string()),
+                downloads::STATUS_PAUSED | downloads::STATUS_INTERRUPTED | downloads::STATUS_FAILED => {}
+                _ => return Err("该下载任务当前无法继续".to_string()),
+            }
+            job.status = downloads::STATUS_RUNNING.to_string();
+            job.task_id = job.id.clone();
+            job.error.clear();
+            job.detail = "正在从断点继续下载…".to_string();
+            job.updated_at = now_ms();
+            self.persist_downloads(&inner.downloads);
+            inner.downloads.clone()
+        };
+        self.emit_downloads(&snap);
+        log::app_log(&format!("downloads: resume id={}", id));
+        let res = self.clone().launch_download_job(id, py, lx_dir).await;
+        if let Err(err) = &res {
+            self.mark_download_failed(id, err).await;
+        }
+        res
+    }
+
+    async fn launch_download_job(
+        self: &Arc<Self>,
+        id: &str,
+        python_exe: &str,
+        lx_dir: &str,
+    ) -> Result<(), String> {
+        let py = python_exe.trim();
+        if py.is_empty() {
+            return Err("未找到 Python 解释器：请先在「环境与设置」中配置 LightX2V 环境".to_string());
+        }
+        let job = {
+            let inner = self.inner.lock().await;
+            inner
+                .downloads
+                .iter()
+                .find(|j| j.id == id)
+                .cloned()
+                .ok_or_else(|| "下载任务不存在".to_string())?
+        };
+        if job.repo.trim().is_empty() {
+            return Err("仓库名不能为空".to_string());
+        }
+        if job.target_dir.trim().is_empty() {
+            return Err("目标目录不能为空：请先在「环境与设置」中填写模型根目录".to_string());
+        }
+        let source_norm = job.source.trim().to_lowercase();
+        let (args, display_name) = build_download_command(&job.repo, &source_norm, &job.target_dir, &job.include);
+        let _ = fs::create_dir_all(&job.target_dir);
+
+        let task_id = job.id.clone();
+        let log_file = constants::logs_dir().join(format!("run-{}.log", safe_id(&task_id)));
+        let mut envs: Vec<EnvVar> = Vec::new();
+        envs.push(EnvVar { key: "PYTHONUNBUFFERED".into(), value: "1".into() });
+        envs.push(EnvVar { key: "PYTHONIOENCODING".into(), value: "utf-8".into() });
+        envs.push(EnvVar { key: "PYTHONUTF8".into(), value: "1".into() });
+        if source_norm == "hf-mirror" {
+            envs.push(EnvVar { key: "HF_ENDPOINT".into(), value: "https://hf-mirror.com".into() });
+            envs.push(EnvVar { key: "HF_HUB_DISABLE_TELEMETRY".into(), value: "1".into() });
+        }
+        if !lx_dir.trim().is_empty() {
+            envs.push(EnvVar { key: "PYTHONPATH".into(), value: lx_dir.trim().to_string() });
+        }
+        let display = format!(
+            "{} {}",
+            quote_win_arg(py),
+            args.iter().map(|a| quote_win_arg(a)).collect::<Vec<_>>().join(" ")
+        );
+        let phase = if job.progress > 0 { "模型下载（断点续传）" } else { "模型下载" };
+        let include_note = if job.include.is_empty() {
+            String::new()
+        } else {
+            format!("\n[LightX2V Studio] 仅下载: {}", job.include.join(", "))
+        };
+        log::append_run_line(
+            &log_file,
+            &format!(
+                "[LightX2V Studio] {} | {} | {} | {}（{}）\n[LightX2V Studio] 仓库: {} | 目标: {}{}\n[LightX2V Studio] 命令: {}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                phase,
+                job.title,
+                job.repo,
+                source_norm,
+                job.repo,
+                job.target_dir,
+                include_note,
+                display
+            ),
+        );
+        let cwd = if std::path::Path::new(lx_dir.trim()).is_dir() {
+            lx_dir.trim().to_string()
+        } else {
+            String::new()
+        };
+        let spec = LaunchSpec {
+            task_id,
+            kind: "download".to_string(),
+            name: if job.title.trim().is_empty() { display_name } else { format!("{} · {}", job.title, display_name) },
+            program: py.to_string(),
+            args,
+            cwd,
+            envs,
+            display,
+            output_path: job.target_dir.clone(),
+        };
+        self.clone().launch(spec).await
+    }
+
+    /// 启动模型下载（调用外部 huggingface_hub / modelscope CLI，与推理进程互斥）。
+    /// 2.6.0：任务持久化到 download-tasks.json；同一仓库 / 源 / 目录 / include 的未完成任务会自动复用并断点续传。
+    pub async fn start_download(
+        self: &Arc<Self>,
+        python_exe: &str,
+        lx_dir: &str,
+        repo: &str,
+        source: &str,
+        target_dir: &str,
+        include: &[String],
+        title: Option<&str>,
+    ) -> Result<(), String> {
+        let repo = repo.trim();
+        if repo.is_empty() {
+            return Err("仓库名不能为空".to_string());
+        }
+        let target_dir = target_dir.trim();
+        if target_dir.is_empty() {
+            return Err("目标目录不能为空：请先在「环境与设置」中填写模型根目录".to_string());
+        }
+        let py = python_exe.trim();
+        if py.is_empty() {
+            return Err("未找到 Python 解释器：请先在「环境与设置」中配置 LightX2V 环境".to_string());
+        }
+        let source_norm = source.trim().to_lowercase();
+        let includes: Vec<String> = include
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let title_clean = title.unwrap_or("").trim().to_string();
+        let job_id: String;
+        let snap: Vec<DownloadJob>;
+        {
+            let mut inner = self.inner.lock().await;
+            if let Some(cur) = &inner.current {
+                return Err(format!("当前有任务正在运行（{}），请稍后再开始下载", cur.name));
+            }
+            let existing = inner.downloads.iter().position(|j| {
+                j.kind == "model"
+                    && j.repo == repo
+                    && j.source.trim().to_lowercase() == source_norm
+                    && j.target_dir == target_dir
+                    && j.include.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>() == includes
+            });
+            let now = now_ms();
+            if let Some(idx) = existing {
+                if inner.downloads[idx].status == downloads::STATUS_RUNNING {
+                    return Err("该模型正在下载中（可在模型库点击暂停）".to_string());
+                }
+                let job = &mut inner.downloads[idx];
+                job.task_id = job.id.clone();
+                job.status = downloads::STATUS_RUNNING.to_string();
+                job.error.clear();
+                if job.progress >= 100 {
+                    job.progress = 0;
+                    job.detail = "准备重新下载…".to_string();
+                } else {
+                    job.detail = "正在从断点继续下载…".to_string();
+                }
+                if !title_clean.is_empty() {
+                    job.title = title_clean.clone();
+                }
+                job.updated_at = now;
+                job_id = job.id.clone();
+            } else {
+                let id_full = uuid::Uuid::new_v4().to_string().replace('-', "");
+                let id = format!("dl-{}", &id_full[..12]);
+                let job = DownloadJob {
+                    id: id.clone(),
+                    kind: "model".to_string(),
+                    title: if title_clean.is_empty() { repo.to_string() } else { title_clean.clone() },
+                    repo: repo.to_string(),
+                    source: source_norm.clone(),
+                    target_dir: target_dir.to_string(),
+                    include: includes.clone(),
+                    status: downloads::STATUS_RUNNING.to_string(),
+                    progress: 0,
+                    detail: "正在连接下载源…".to_string(),
+                    error: String::new(),
+                    task_id: id.clone(),
+                    created_at: now,
+                    updated_at: now,
+                };
+                inner.downloads.push(job);
+                // 仅保留最近 100 条历史（优先丢弃最早完成的）
+                while inner.downloads.len() > 100 {
+                    if let Some(pos) = inner.downloads.iter().position(|j| j.status == downloads::STATUS_COMPLETED) {
+                        inner.downloads.remove(pos);
+                    } else {
+                        break;
+                    }
+                }
+                job_id = id;
+            }
+            self.persist_downloads(&inner.downloads);
+            snap = inner.downloads.clone();
+        }
+        self.emit_downloads(&snap);
+        log::app_log(&format!(
+            "downloads: start id={} repo={} source={} target={} python={}",
+            job_id, repo, source_norm, target_dir, py
+        ));
+        let res = self.clone().launch_download_job(&job_id, py, lx_dir).await;
+        if let Err(err) = &res {
+            self.mark_download_failed(&job_id, err).await;
+        }
+        res
+    }
+/// 启动 Singularity V3 一键准备（转换原生格式 + 生成 AdaLN 缓存，与推理/下载互斥）。
+    pub async fn start_prep(
+        self: &Arc<Self>,
+        python_exe: &str,
+        models_dir: &str,
+        lx_dir: &str,
+        force: bool,
+        cuda_devices: &str,
+        device_backend: &str,
+    ) -> Result<(), String> {
+        let py = python_exe.trim();
+        if py.is_empty() {
+            return Err("未找到 Python 解释器：请先在「引擎与运行环境」安装/配置 LightX2V 引擎环境".to_string());
+        }
+        let plan = prep::plan_prep(models_dir, lx_dir, force)?;
+        {
+            let inner = self.inner.lock().await;
+            if let Some(cur) = &inner.current {
+                return Err(format!("当前有任务正在运行（{}），请稍后再开始准备", cur.name));
+            }
+        }
+        let _ = fs::create_dir_all(constants::logs_dir());
+        let _ = fs::create_dir_all(&self.data_dir);
+        let script = prep::ensure_script(&self.data_dir)?;
+        let link_note = prep::ensure_canonical_source(&plan);
+
+        let id_full = uuid::Uuid::new_v4().to_string().replace('-', "");
+        let task_id = format!("prep-{}", &id_full[..12]);
+        let mut args: Vec<String> = vec![
+            script.to_string_lossy().to_string(),
+            "--source".into(),
+            plan.source_path.to_string_lossy().to_string(),
+            "--output".into(),
+            plan.converted_path.to_string_lossy().to_string(),
+            "--original-name".into(),
+            prep::SOURCE_NAME.to_string(),
+            "--model-path".into(),
+            plan.h3_root.to_string_lossy().to_string(),
+            "--config-json".into(),
+            plan.config_path.to_string_lossy().to_string(),
+            "--lightx2v-dir".into(),
+            plan.lightx2v_dir.to_string_lossy().to_string(),
+        ];
+        if plan.skip_convert {
+            args.push("--skip-convert".into());
+        }
+        if plan.force_convert {
+            args.push("--force-convert".into());
+        }
+
+        let mut envs: Vec<EnvVar> = Vec::new();
+        envs.push(EnvVar { key: "PYTHONUNBUFFERED".into(), value: "1".into() });
+        envs.push(EnvVar { key: "PYTHONIOENCODING".into(), value: "utf-8".into() });
+        envs.push(EnvVar { key: "PYTHONUTF8".into(), value: "1".into() });
+        envs.push(EnvVar { key: "TOKENIZERS_PARALLELISM".into(), value: "false".into() });
+        let mut pp_parts: Vec<PathBuf> = vec![plan.lightx2v_dir.clone()];
+        if let Some(existing) = std::env::var_os("PYTHONPATH") {
+            for p in std::env::split_paths(&existing) {
+                if !p.as_os_str().is_empty() {
+                    pp_parts.push(p);
+                }
+            }
+        }
+        let pythonpath = std::env::join_paths(&pp_parts)
+            .map(|os| os.to_string_lossy().to_string())
+            .unwrap_or_else(|_| plan.lightx2v_dir.to_string_lossy().to_string());
+        envs.push(EnvVar { key: "PYTHONPATH".into(), value: pythonpath });
+        for (key, value) in crate::backend::device_env_vars(device_backend, cuda_devices) {
+            envs.push(EnvVar { key: key.to_string(), value });
+        }
+
+        let display = format!(
+            "{} {}",
+            quote_win_arg(py),
+            args.iter().map(|a| quote_win_arg(a)).collect::<Vec<_>>().join(" ")
+        );
+        let log_file = constants::logs_dir().join(format!("run-{}.log", safe_id(&task_id)));
+        let mut header = format!(
+            "[LightX2V Studio] {} | Singularity V3 准备（{}）\n[LightX2V Studio] 源权重: {}\n[LightX2V Studio] 转换输出: {}\n[LightX2V Studio] 模型根目录: {}\n[LightX2V Studio] 命令: {}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            if plan.skip_convert { "仅生成 AdaLN 缓存" } else { "转换原生格式 + 生成 AdaLN 缓存" },
+            plan.source_path.to_string_lossy(),
+            plan.converted_path.to_string_lossy(),
+            plan.h3_root.to_string_lossy(),
+            display
+        );
+        if let Some(note) = link_note {
+            header.push_str(&format!("\n[LightX2V Studio] {}", note));
+        }
+        log::append_run_line(&log_file, &header);
+
+        let name = if plan.skip_convert {
+            "生成 Singularity V3 AdaLN 缓存".to_string()
+        } else {
+            "转换并准备 Singularity V3".to_string()
+        };
+        let spec = LaunchSpec {
+            task_id,
+            kind: "prep".to_string(),
+            name,
+            program: py.to_string(),
+            args,
+            cwd: plan.lightx2v_dir.to_string_lossy().to_string(),
+            envs,
+            display,
+            output_path: plan.h3_root.to_string_lossy().to_string(),
+        };
+        self.clone().launch(spec).await
+    }
+}
+
+/// 解析内嵌准备脚本的进度协议行：`PREP_PROGRESS stage=<s> percent=<n> detail=<text...>`。
+pub(crate) fn parse_prep_progress(line: &str) -> Option<(String, u32, String)> {
+    let rest = line.strip_prefix("PREP_PROGRESS ")?;
+    let mut parts = rest.splitn(3, ' ');
+    let stage = parts.next()?.strip_prefix("stage=")?.trim().to_string();
+    let percent = parts.next()?.strip_prefix("percent=")?.trim().parse::<u32>().ok()?;
+    let detail = parts
+        .next()
+        .unwrap_or("")
+        .strip_prefix("detail=")
+        .unwrap_or("")
+        .to_string();
+    if stage.is_empty() {
+        return None;
+    }
+    Some((stage, percent.min(100), detail))
+}
+
+async fn pump_reader<R: AsyncRead + Unpin>(
+    mut reader: R,
+    stream: &'static str,
+    task_id: String,
+    rt: Arc<Runtime>,
+    log_file: PathBuf,
+) {
+    let mut chunk = [0u8; 4096];
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                for &b in &chunk[..n] {
+                    if b == b'\n' || b == b'\r' {
+                        if !buf.is_empty() {
+                            let raw = String::from_utf8_lossy(&buf).to_string();
+                            buf.clear();
+                            let line = util::strip_ansi(&raw);
+                            if !line.trim().is_empty() {
+                                rt.on_log_line(&task_id, stream, line, &log_file).await;
+                            }
+                        }
+                    } else {
+                        buf.push(b);
+                    }
+                }
+                // 防止单行超长（无换行输出）无限增长
+                if buf.len() > 64 * 1024 {
+                    let raw = String::from_utf8_lossy(&buf).to_string();
+                    buf.clear();
+                    let line = util::strip_ansi(&raw);
+                    rt.on_log_line(&task_id, stream, line, &log_file).await;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if !buf.is_empty() {
+        let line = util::strip_ansi(&String::from_utf8_lossy(&buf));
+        if !line.trim().is_empty() {
+            rt.on_log_line(&task_id, stream, line, &log_file).await;
+        }
+    }
+    let _ = stream;
+}
+
+/// 组装模型下载命令：HuggingFace / hf-mirror 支持 `--include <glob>` 只下载指定文件（如只取大仓库里的 BF16 权重）；
+/// ModelScope 使用 `modelscope.cli.cli download --model … --local_dir …`（暂不支持 include）。
+pub(crate) fn build_download_command(
+    repo: &str,
+    source_norm: &str,
+    target_dir: &str,
+    include: &[String],
+) -> (Vec<String>, String) {
+    let includes: Vec<String> = include
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if source_norm == "modelscope" {
+        return (
+            vec![
+                "-m".into(),
+                "modelscope.cli.cli".into(),
+                "download".into(),
+                "--model".into(),
+                repo.to_string(),
+                "--local_dir".into(),
+                target_dir.to_string(),
+            ],
+            format!("下载 {}（ModelScope）", repo),
+        );
+    }
+    let label = if source_norm == "hf-mirror" { "HuggingFace · hf-mirror 镜像" } else { "HuggingFace" };
+    let mut args: Vec<String> = vec![
+        "-m".into(),
+        "huggingface_hub.commands.huggingface_cli".into(),
+        "download".into(),
+        repo.to_string(),
+    ];
+    for pat in &includes {
+        args.push("--include".into());
+        args.push(pat.clone());
+    }
+    args.push("--local-dir".into());
+    args.push(target_dir.to_string());
+    (args, format!("下载 {}（{}）", repo, label))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_command_plain_and_include() {
+        let (args, name) = build_download_command("Wan-AI/Wan2.1-T2V-1.3B", "hf-mirror", "D:\\models\\wan", &[]);
+        assert!(name.contains("hf-mirror"));
+        assert!(args.windows(2).any(|w| w == ["download", "Wan-AI/Wan2.1-T2V-1.3B"]));
+        assert!(!args.iter().any(|a| a == "--include"));
+        assert_eq!(args[args.len() - 2], "--local-dir");
+        assert_eq!(args[args.len() - 1], "D:\\models\\wan");
+
+        let inc = vec!["Minimax-h3_Singularity_ref2va_v3_bf16.safetensors".to_string(), "  ".to_string()];
+        let (args2, _) = build_download_command(
+            "DataifyResearch/Minimax-h3_Singularity_V3",
+            "hf-mirror",
+            "D:\\models\\MiniMax-H3-Singularity-V3\\editing",
+            &inc,
+        );
+        let inc_pos = args2.iter().position(|a| a == "--include").expect("--include present");
+        assert_eq!(args2[inc_pos + 1], "Minimax-h3_Singularity_ref2va_v3_bf16.safetensors");
+        assert_eq!(args2.iter().filter(|a| *a == "--include").count(), 1, "blank patterns are dropped");
+        assert_eq!(args2[args2.len() - 1], "D:\\models\\MiniMax-H3-Singularity-V3\\editing");
+    }
+
+    #[test]
+    fn download_command_modelscope_ignores_include() {
+        let inc = vec!["x.safetensors".to_string()];
+        let (args, name) = build_download_command("MiniMax/MiniMax-H3", "modelscope", "D:\\models\\h3", &inc);
+        assert!(name.contains("ModelScope"));
+        assert!(args.windows(2).any(|w| w == ["--model", "MiniMax/MiniMax-H3"]));
+        assert!(args.iter().any(|a| a == "--local_dir"));
+        assert!(!args.iter().any(|a| a == "--include"));
+    }
+
+    #[test]
+    fn prep_progress_protocol_parsing() {
+        let parsed = parse_prep_progress("PREP_PROGRESS stage=convert percent=37 detail=23.50 GB / 66.30 GB")
+            .expect("should parse");
+        assert_eq!(parsed.0, "convert");
+        assert_eq!(parsed.1, 37);
+        assert_eq!(parsed.2, "23.50 GB / 66.30 GB");
+
+        let parsed2 = parse_prep_progress("PREP_PROGRESS stage=cache percent=80 detail=block 42/50").unwrap();
+        assert_eq!(parsed2.0, "cache");
+        assert_eq!(parsed2.1, 80);
+        assert_eq!(parsed2.2, "block 42/50");
+
+        assert!(parse_prep_progress("PREP_STAGE convert").is_none());
+        assert!(parse_prep_progress("ordinary log line stage=x percent=1 detail=y").is_none());
+        assert!(parse_prep_progress("PREP_PROGRESS stage=convert percent=abc detail=x").is_none());
+    }
+}

@@ -1,0 +1,251 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const FILE_NAME: &str = "download-tasks.json";
+
+pub const STATUS_RUNNING: &str = "running";
+pub const STATUS_PAUSED: &str = "paused";
+pub const STATUS_INTERRUPTED: &str = "interrupted";
+pub const STATUS_COMPLETED: &str = "completed";
+pub const STATUS_FAILED: &str = "failed";
+
+/// 持久化的模型下载任务（2.6.0）：支持暂停、继续、退出后下次启动自动续传。
+/// 进度只保存任务元数据（不保存二进制），断点依赖 HuggingFace / ModelScope CLI 自身的未完成文件缓存。
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DownloadJob {
+    /// `dl-<12位十六进制>`，同时作为 Runtime 的 task_id / 运行日志文件名
+    pub id: String,
+    /// 目前仅 model
+    pub kind: String,
+    pub title: String,
+    pub repo: String,
+    /// huggingface | hf-mirror | modelscope
+    pub source: String,
+    pub target_dir: String,
+    pub include: Vec<String>,
+    /// running | paused | interrupted | completed | failed
+    pub status: String,
+    /// 0..100（完成时才到 100；运行中最高 99）
+    pub progress: u32,
+    /// 最近一条进度 / 状态说明
+    pub detail: String,
+    pub error: String,
+    pub task_id: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub fn downloads_path() -> PathBuf {
+    crate::constants::data_dir().join(FILE_NAME)
+}
+
+pub fn load(path: &Path) -> Vec<DownloadJob> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<DownloadJob>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(path: &Path, jobs: &[DownloadJob]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(jobs).map_err(|e| format!("序列化下载任务失败：{}", e))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| format!("写入下载任务临时文件失败：{}", e))?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path).map_err(|e| format!("写入下载任务文件失败：{}", e))
+}
+
+/// 启动恢复：上次进程退出时仍处于 running 的任务改为 interrupted（保留进度），
+/// 等待前端 / 自动续传调度器重新拉起；用户主动暂停（paused）的任务保持不变。
+pub fn restore_interrupted(path: &Path) -> Vec<DownloadJob> {
+    let mut jobs = load(path);
+    let mut changed = false;
+    for job in jobs.iter_mut() {
+        if job.status == STATUS_RUNNING {
+            job.status = STATUS_INTERRUPTED.to_string();
+            job.error.clear();
+            job.detail = "上次退出时下载中断，将自动续传".to_string();
+            job.updated_at = crate::util::now_ms();
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = save(path, &jobs);
+    }
+    jobs
+}
+
+/// 从 tqdm / CLI 输出行解析百分比，例如：
+/// `Fetching 12 files:  33%|███ | 3/12 [..]`、`model.safetensors:  45%|...`、`Downloading 12%`。
+/// 取行内第一个合法的 `数字%`（0..=100）；小数四舍五入取整。
+pub fn parse_percent(line: &str) -> Option<u32> {
+    let bytes = line.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if *b != b'%' {
+            continue;
+        }
+        let mut j = i;
+        // 跳过百分号前的空格
+        while j > 0 && bytes[j - 1] == b' ' {
+            j -= 1;
+        }
+        let end = j;
+        let mut has_digit = false;
+        while j > 0 && (bytes[j - 1].is_ascii_digit() || bytes[j - 1] == b'.') {
+            if bytes[j - 1].is_ascii_digit() {
+                has_digit = true;
+            }
+            j -= 1;
+        }
+        if !has_digit {
+            continue;
+        }
+        if let Ok(v) = line[j..end].parse::<f64>() {
+            if v.is_finite() && (0.0..=100.0).contains(&v) {
+                return Some(v.round() as u32);
+            }
+        }
+    }
+    None
+}
+
+/// 运行中进度只增不减，且最高显示 99%（真正退出码 0 才置 100%），
+/// 避免多文件下载时单个文件的 100% / 新文件的 0% 造成进度来回跳。
+pub fn advance_progress(current: u32, observed: u32) -> u32 {
+    let observed = observed.min(99);
+    if observed > current {
+        observed
+    } else {
+        current.min(99)
+    }
+}
+
+/// 任务进入终态时的字段更新。`run_state` 为 Runtime 的终态：success | failed | cancelled。
+/// - 用户已点「暂停」→ 保持 paused，可继续
+/// - 全局停止（cancelled）→ 视为 paused（可继续）
+/// - success → completed 100%
+/// - failed → failed + 错误信息
+pub fn apply_terminal(job: &mut DownloadJob, run_state: &str, error: &str, now: i64) {
+    match run_state {
+        "success" => {
+            job.status = STATUS_COMPLETED.to_string();
+            job.progress = 100;
+            job.error.clear();
+            job.detail = "下载完成".to_string();
+        }
+        "cancelled" => {
+            job.status = STATUS_PAUSED.to_string();
+            job.error.clear();
+            job.detail = "已暂停，已下载部分保留，可继续下载".to_string();
+        }
+        _ => {
+            if job.status == STATUS_PAUSED {
+                job.error.clear();
+                job.detail = "已暂停，已下载部分保留，可继续下载".to_string();
+            } else {
+                job.status = STATUS_FAILED.to_string();
+                let msg = if error.trim().is_empty() { "下载进程异常退出".to_string() } else { error.trim().to_string() };
+                job.error = msg.clone();
+                job.detail = msg;
+            }
+        }
+    }
+    job.updated_at = now;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(id: &str, status: &str) -> DownloadJob {
+        DownloadJob {
+            id: id.to_string(),
+            kind: "model".to_string(),
+            title: "MiniMax-H3".to_string(),
+            repo: "MiniMaxAI/MiniMax-H3".to_string(),
+            source: "hf-mirror".to_string(),
+            target_dir: "D:\\models\\MiniMax-H3".to_string(),
+            include: vec![],
+            status: status.to_string(),
+            progress: 42,
+            detail: String::new(),
+            error: String::new(),
+            task_id: id.to_string(),
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn percent_parser_handles_tqdm_and_plain_lines() {
+        assert_eq!(parse_percent("Fetching 12 files:  33%|███ | 4/12 [00:10<00:20, 1.2it/s]"), Some(33));
+        assert_eq!(parse_percent("model-00001.safetensors:  45%|████ | 3.2G/7.1G [01:00<01:10]"), Some(45));
+        assert_eq!(parse_percent("Downloading 12%"), Some(12));
+        assert_eq!(parse_percent(" 99.6% done"), Some(100));
+        assert_eq!(parse_percent("no percentage here"), None);
+        assert_eq!(parse_percent("150% invalid"), None);
+        assert_eq!(parse_percent("7%"), Some(7));
+    }
+
+    #[test]
+    fn progress_is_monotonic_and_capped_before_completion() {
+        assert_eq!(advance_progress(0, 33), 33);
+        assert_eq!(advance_progress(33, 10), 33);
+        assert_eq!(advance_progress(60, 100), 99);
+        assert_eq!(advance_progress(99, 100), 99);
+    }
+
+    #[test]
+    fn terminal_transitions_keep_resumable_states() {
+        let mut paused = sample("dl-a", STATUS_PAUSED);
+        apply_terminal(&mut paused, "cancelled", "", 10);
+        assert_eq!(paused.status, STATUS_PAUSED);
+        assert_eq!(paused.progress, 42);
+
+        let mut stopped = sample("dl-b", STATUS_RUNNING);
+        apply_terminal(&mut stopped, "cancelled", "", 10);
+        assert_eq!(stopped.status, STATUS_PAUSED);
+        assert_eq!(stopped.progress, 42);
+
+        let mut ok = sample("dl-c", STATUS_RUNNING);
+        apply_terminal(&mut ok, "success", "", 10);
+        assert_eq!(ok.status, STATUS_COMPLETED);
+        assert_eq!(ok.progress, 100);
+
+        let mut bad = sample("dl-d", STATUS_PAUSED);
+        apply_terminal(&mut bad, "failed", "进程退出", 10);
+        assert_eq!(bad.status, STATUS_PAUSED, "paused job killed by stop must stay paused");
+
+        let mut failed = sample("dl-e", STATUS_RUNNING);
+        apply_terminal(&mut failed, "failed", "Python 不可用", 10);
+        assert_eq!(failed.status, STATUS_FAILED);
+        assert_eq!(failed.error, "Python 不可用");
+    }
+
+    #[test]
+    fn store_roundtrip_and_restore_running_to_interrupted() {
+        let dir = std::env::temp_dir().join(format!("lx2v-dl-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("download-tasks.json");
+        let jobs = vec![sample("dl-run", STATUS_RUNNING), sample("dl-pause", STATUS_PAUSED), sample("dl-done", STATUS_COMPLETED)];
+        save(&path, &jobs).expect("save");
+        let restored = restore_interrupted(&path);
+        assert_eq!(restored.len(), 3);
+        assert_eq!(restored[0].status, STATUS_INTERRUPTED);
+        assert_eq!(restored[0].progress, 42);
+        assert!(restored[0].detail.contains("自动续传"));
+        assert_eq!(restored[1].status, STATUS_PAUSED);
+        assert_eq!(restored[2].status, STATUS_COMPLETED);
+        // 再次加载（已持久化）
+        let again = load(&path);
+        assert_eq!(again[0].status, STATUS_INTERRUPTED);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

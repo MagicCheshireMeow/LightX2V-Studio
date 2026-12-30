@@ -1,0 +1,1664 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system" data-shell="minimal" data-lang="zh-CN" data-rail="expanded">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>LightX2V Studio</title>
+  <script>
+    /* 首帧前同步恢复主题 / 界面模式 / 语言 / 导轨折叠状态，避免闪错（UX-SYS-01） */
+    (function () {
+      try {
+        var t = localStorage.getItem("lx.ui.theme");
+        if (t === "light" || t === "dark" || t === "system") document.documentElement.dataset.theme = t;
+        var s = localStorage.getItem("lx.ui.shellMode");
+        if (s === "minimal" || s === "workbench") document.documentElement.dataset.shell = s;
+        var l = localStorage.getItem("lx.ui.lang");
+        if (l && /^[A-Za-z0-9_-]+$/.test(l)) { document.documentElement.dataset.lang = l; document.documentElement.lang = l; }
+        var r = localStorage.getItem("lx.ui.railCollapsed");
+        if (r === "1") document.documentElement.dataset.rail = "collapsed";
+        else if (r === "0") document.documentElement.dataset.rail = "expanded";
+        else if (window.innerWidth <= 900) document.documentElement.dataset.rail = "collapsed";
+      } catch (e) { /* 本地存储不可用时使用默认值 */ }
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script src="i18n.js"></script>
+</head>
+<body>
+  <!-- 自定义标题栏：只含品牌 + 可点动态版本号 + 窗口三键 + 空白拖拽区（UX-LAYOUT-01） -->
+  <header class="titlebar" id="titleBar">
+    <div class="tb-brand" data-tauri-drag-region>
+      <span class="tb-logo" aria-hidden="true">
+        <img class="tb-logo-img" src="assets/logo.svg" width="22" height="22" alt="" draggable="false">
+      </span>
+      <b class="tb-name" data-i18n-skip>LightX2V Studio</b>
+    </div>
+    <button id="tbAppVersion" class="tb-version" type="button" title="关于 LightX2V Studio">2.7.1</button>
+    <div class="tb-drag" data-tauri-drag-region></div>
+    <div class="tb-ctl" role="group" aria-label="窗口控制">
+      <button id="winMinBtn" class="tb-btn" type="button" title="最小化" aria-label="最小化">
+        <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+      </button>
+      <button id="winMaxBtn" class="tb-btn" type="button" title="最大化" aria-label="最大化">
+        <svg viewBox="0 0 12 12" width="11" height="11"><rect x="2.3" y="2.3" width="7.4" height="7.4" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+      </button>
+      <button id="winCloseBtn" class="tb-btn tb-close" type="button" title="关闭" aria-label="关闭">
+        <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="bootStatus" class="boot">正在加载 LightX2V Studio…</div>
+
+  <div class="shell" id="shell" hidden>
+    <!-- 左侧纵向导轨：任务导航 + 偏好区（主题三态 / 语言向上菜单 / 界面风格贴底）；顶部不重复品牌（UX-LAYOUT-02） -->
+    <aside class="sidebar" id="sidebar" aria-label="主导航与偏好">
+      <div class="rail-head">
+        <span class="rail-group-title rail-title-nav">导航</span>
+        <span class="rail-group-title rail-title-min">任务</span>
+        <em id="sideBrandSub" hidden>极简 · 单次出片</em>
+        <button type="button" class="rail-toggle" id="railToggleBtn" aria-expanded="true" aria-label="折叠导轨" title="折叠">
+          <svg class="rail-toggle-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+        </button>
+      </div>
+      <div class="rail-scroll">
+        <nav class="nav" id="nav" aria-label="主导航">
+          <div class="nav-cap" aria-hidden="true">创作</div>
+          <button type="button" class="nav-item active" data-page="generate" title="创作台" aria-current="page">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l1.7 4.9 4.9 1.7-4.9 1.7L12 16.4l-1.7-4.9L5.4 9.8l4.9-1.7L12 3.2Z"/><path d="M18.6 15.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></svg>
+            <span>创作台</span>
+          </button>
+          <button type="button" class="nav-item" data-page="assets" title="资产中心">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 15l4.5-4.5 4 4 2.5-2.5L20 17M8.5 9.2a1.3 1.3 0 1 0 0-.1"/></svg>
+            <span>资产中心</span>
+            <span id="navAssetBadge" class="badge" hidden>0</span>
+          </button>
+          <button type="button" class="nav-item" data-page="queue" title="任务队列">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+            <span>任务队列</span>
+            <span id="navQueueBadge" class="badge" hidden>0</span>
+          </button>
+          <div class="nav-cap" aria-hidden="true">资源与技能</div>
+          <button type="button" class="nav-item" data-page="models" title="模型库">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 0v9m8-4.5L12 12m-8-4.5L12 12m0 9v-9"/></svg>
+            <span>模型库</span>
+          </button>
+          <button type="button" class="nav-item" data-page="skills" title="技能">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.2A2.2 2.2 0 0 1 6.7 4h9.1A2.2 2.2 0 0 1 18 6.2v11.6a2.2 2.2 0 0 1-2.2 2.2H6.7a2.2 2.2 0 0 1-2.2-2.2V6.2ZM18 8.5h1.5a1 1 0 0 1 1 1V17a2.6 2.6 0 0 1-2.6 2.6M8 8.6h6.5M8 12h6.5M8 15.4h4"/></svg>
+            <span>技能</span>
+          </button>
+          <button type="button" class="nav-item" data-page="logs" title="运行日志">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5Zm3 5l2.6 2.5L8 14.5M12.5 15h4"/></svg>
+            <span>运行日志</span>
+            <span id="navRunDot" class="badge dot" hidden></span>
+          </button>
+          <div class="nav-cap" aria-hidden="true">偏好</div>
+          <button type="button" class="nav-item" data-page="settings" title="环境与设置">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+            <span>环境与设置</span>
+          </button>
+        </nav>
+        <!-- 极简模式任务导航（参考 Tela Precision Minimalism：任务快捷 + 工作流入口，不暴露 7 个完整页面） -->
+        <nav class="nav min-nav" id="minNav" aria-label="极简任务导航">
+          <button type="button" class="nav-item min-task active" data-min-task="t2v" title="文生视频 T2V：文字直接生成视频">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10.5l5-3v9l-5-3z"/></svg>
+            <span>文生视频</span>
+            <small class="min-code mono">T2V</small>
+          </button>
+          <button type="button" class="nav-item min-task" data-min-task="i2v" title="图生视频 I2V：首帧图 + 提示词">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-4.5-4.5L7 20"/></svg>
+            <span>图生视频</span>
+            <small class="min-code mono">I2V</small>
+          </button>
+          <button type="button" class="nav-item min-task" data-min-task="flf2v" title="首尾帧 FLF2V：首帧 / 尾帧过渡视频">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5"/><path d="M10 12h4m0 0l-1.6-1.6M14 12l-1.6 1.6"/></svg>
+            <span>首尾帧</span>
+            <small class="min-code mono">FLF2V</small>
+          </button>
+          <button type="button" class="nav-item min-task" data-min-task="t2i" title="文生图 T2I：商业级超清大图">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15l4.5-4.5 4 4 2.5-2.5L21 16"/><circle cx="8.5" cy="9" r="1.3"/></svg>
+            <span>文生图</span>
+            <small class="min-code mono">T2I</small>
+          </button>
+          <button type="button" class="nav-item min-more" id="minMoreTasksBtn" title="其余任务（S2V / I2I / MiniMax-H3 音视频）请在工作台使用">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>
+            <span>全部任务 · 工作台 →</span>
+          </button>
+          <div class="nav-cap" aria-hidden="true">工作流</div>
+          <button type="button" class="nav-item" id="minQueueBtn" title="任务队列（抽屉）：查看当前与最近任务">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+            <span>任务队列</span>
+            <span id="minQueueBadge" class="badge" hidden>0</span>
+          </button>
+          <button type="button" class="nav-item" id="minSkillsBtn" title="技能配方：套用成熟参数（极简轻量列表）">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.2A2.2 2.2 0 0 1 6.7 4h9.1A2.2 2.2 0 0 1 18 6.2v11.6a2.2 2.2 0 0 1-2.2 2.2H6.7a2.2 2.2 0 0 1-2.2-2.2V6.2Z"/><path d="M8 8.6h6.5M8 12h6.5M8 15.4h4"/></svg>
+            <span>技能配方</span>
+          </button>
+          <button type="button" class="nav-item" id="minHelpBtn" title="新手引导">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.4 2.3c-.7.3-1 .8-1 1.5M12 16.6h.01"/></svg>
+            <span>新手引导</span>
+          </button>
+          <button type="button" class="nav-item" id="minSetupBtn" title="环境与设置：完整设置（目录 / 计算后端 / 引擎安装 / 环境检测 / 数据与关于 / 支持与打赏）">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+            <span>环境与设置</span>
+          </button>
+        </nav>
+      </div>
+      <div class="rail-pref" aria-label="偏好">
+        <div class="pref-row pref-tools">
+          <button id="helpBtn" class="rail-tool" type="button" title="新手引导" aria-label="新手引导">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.4 2.3c-.7.3-1 .8-1 1.5M12 16.6h.01"/></svg>
+            <span>新手引导</span>
+          </button>
+        </div>
+        <button type="button" class="side-status" id="sideStatus" title="运行环境状态：点击进入环境与设置">
+          <span class="dot-i" id="sideDot"></span>
+          <span id="sideStatusText">环境检测中…</span>
+        </button>
+        <div class="pref-row pref-theme">
+          <span class="pref-label">主题</span>
+          <div id="themeSeg" class="seg seg-icons" role="radiogroup" aria-label="主题切换" title="主题（跟随系统 / 浅色 / 深色）">
+            <button type="button" data-theme="light" role="radio" aria-checked="false" title="浅色" aria-label="浅色">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.1M12 19.1v2.1M4.5 4.5l1.5 1.5M18 18l1.5 1.5M2.8 12h2.1M19.1 12h2.1M4.5 19.5L6 18M18 6l1.5-1.5"/></svg>
+            </button>
+            <button type="button" data-theme="system" role="radio" aria-checked="true" title="跟随系统" aria-label="跟随系统">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <button type="button" data-theme="dark" role="radio" aria-checked="false" title="深色" aria-label="深色">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.4A8.2 8.2 0 0 1 9.6 4a8.4 8.4 0 1 0 10.4 10.4Z"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="pref-row pref-lang" id="langPref">
+          <span class="pref-label">语言</span>
+          <button type="button" id="langBtn" class="lang-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="界面语言" title="界面语言">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.9 5.3 3.9 8.5s-1.3 6.1-3.9 8.5c-2.6-2.4-3.9-5.3-3.9-8.5S9.4 5.9 12 3.5Z"/></svg>
+            <span id="langBtnText">简体中文</span>
+            <svg class="lang-caret" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+          </button>
+          <select id="langSelect" class="sr-only" aria-hidden="true" tabindex="-1"></select>
+          <div id="langMenu" class="lang-menu" role="listbox" aria-label="界面语言" hidden></div>
+        </div>
+        <div class="pref-row pref-shell">
+          <span class="pref-label">界面风格</span>
+          <div id="shellSeg" class="seg shell-seg" role="radiogroup" aria-label="界面模式" title="界面模式（极简 / 工作台）">
+            <button type="button" data-shell-btn="minimal" role="radio" aria-checked="true" title="极简模式：单次出片，即看即下">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>
+              <span>极简</span>
+            </button>
+            <button type="button" data-shell-btn="workbench" role="radio" aria-checked="false" title="工作台模式：上下文列 + 资产中心 + 快捷配方">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+              <span>工作台</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 极简模式次级导航（参考 Tela Precision Minimalism 的 nav-secondary：新手/专业 + 任务标题 + 步骤锚点） -->
+    <aside class="min-side" id="minSide" aria-label="极简任务步骤">
+      <div class="min-side-top">
+        <div class="seg min-level-seg" id="minLevelSeg" role="radiogroup" aria-label="极简档位">
+          <button type="button" data-min-level="beginner" role="radio" aria-checked="true" title="新手：只保留出片必需项">新手</button>
+          <button type="button" data-min-level="pro" role="radio" aria-checked="false" title="专业：展开全部参数">专业</button>
+        </div>
+        <h2 id="minTaskTitle">文生视频</h2>
+        <p id="minTaskDesc">文字直接生成视频</p>
+      </div>
+      <div class="min-side-cap">步骤</div>
+      <div class="min-steps" id="minSteps"></div>
+      <div class="min-side-foot">
+        <button type="button" class="link-btn" id="minHelpLink">新手引导</button>
+        <button type="button" class="link-btn" id="minSideWorkbench">完整工作台 →</button>
+      </div>
+    </aside>
+
+    <!-- 工作台模式上下文列（极简模式隐藏）：随主标签切换对应二级内容（参考 Tela instrument-desk 的上下文列） -->
+    <aside class="ctx-col" id="ctxCol" aria-label="工作台上下文">
+      <!-- 创作台 -->
+      <div class="ctx-panel" data-ctx-panel="generate">
+        <div class="ctx-cap">任务类型</div>
+        <div class="ctx-tasks" id="ctxTasks"></div>
+
+        <div class="ctx-cap">快捷配方</div>
+        <div class="recipe-list" id="ctxRecipes"></div>
+        <button type="button" class="recipe recipe-reset" id="ctxRecipesAll"><b>全部技能 / 配方</b><span>→</span></button>
+
+        <div class="ctx-cap">资产分类</div>
+        <div class="ctx-assets" id="ctxAssets">
+          <button type="button" class="ctx-item asset-nav-item" data-atab-jump="works"><b>作品</b><span class="cs">生成作品与参数复用</span><span class="count mono" id="ctxCountWorks">0</span></button>
+          <button type="button" class="ctx-item asset-nav-item" data-atab-jump="refs"><b>参考素材</b><span class="cs">角色 / 场景 / 道具</span><span class="count mono" id="ctxCountRefs">0</span></button>
+          <button type="button" class="ctx-item asset-nav-item" data-atab-jump="prompts"><b>提示词</b><span class="cs">已保存与临时记录</span><span class="count mono" id="ctxCountPrompts">0</span></button>
+          <button type="button" class="ctx-item asset-nav-item" data-atab-jump="models"><b>模型与配方</b><span class="cs">模型 / LoRA / 技能</span><span class="count mono" id="ctxCountModels">0</span></button>
+        </div>
+
+        <div class="ctx-cap">工作流</div>
+        <div class="ctx-links">
+          <button type="button" class="ctx-link" data-goto-page="queue">任务队列 <span class="mono" id="ctxQueueBadge">0</span></button>
+          <button type="button" class="ctx-link" data-goto-page="models">模型库</button>
+          <button type="button" class="ctx-link" data-goto-page="skills">技能库</button>
+          <button type="button" class="ctx-link" data-goto-page="logs">运行日志</button>
+        </div>
+        <p class="ctx-note">配方会记住上一次的模型、步数与画幅；切换任务时未选中的参数保持原样。极简模式只保留单次出片。</p>
+      </div>
+
+      <!-- 资产中心 -->
+      <div class="ctx-panel" data-ctx-panel="assets" hidden>
+        <div class="ctx-cap">资产分类</div>
+        <div class="ctx-assets" id="ctxAssetNav">
+          <button type="button" class="ctx-item asset-nav-item" data-atab-jump="works"><b>作品</b><span class="cs">生成作品与参数复用</span><span class="count mono" id="ctxAssetCountWorks">0</span></button>
+          <button type="button" class="ctx-item asset-nav-item" data-atab-jump="refs"><b>参考素材</b><span class="cs">角色 / 场景 / 道具</span><span class="count mono" id="ctxAssetCountRefs">0</span></button>
+          <button type="button" class="ctx-item asset-nav-item" data-atab-jump="prompts"><b>提示词</b><span class="cs">已保存与临时记录</span><span class="count mono" id="ctxAssetCountPrompts">0</span></button>
+          <button type="button" class="ctx-item asset-nav-item" data-atab-jump="models"><b>模型与配方</b><span class="cs">模型 / LoRA / 技能</span><span class="count mono" id="ctxAssetCountModels">0</span></button>
+        </div>
+        <div class="ctx-cap">快捷操作</div>
+        <div class="ctx-links">
+          <button type="button" class="ctx-link" data-ctx-act="assets-refresh">刷新资产</button>
+          <button type="button" class="ctx-link" data-ctx-act="assets-open-dir">打开输出目录</button>
+          <button type="button" class="ctx-link" data-goto-page="generate">回到创作台</button>
+        </div>
+        <p class="ctx-note">作品来自输出目录扫描与历史生成记录；参考素材只登记路径，不复制文件。</p>
+      </div>
+
+      <!-- 任务队列 -->
+      <div class="ctx-panel" data-ctx-panel="queue" hidden>
+        <div class="ctx-cap">队列概览</div>
+        <div class="ctx-stats">
+          <div class="ctx-stat"><b id="ctxQAll">0</b><span>全部</span></div>
+          <div class="ctx-stat"><b id="ctxQRunning">0</b><span>运行中</span></div>
+          <div class="ctx-stat"><b id="ctxQQueued">0</b><span>排队中</span></div>
+          <div class="ctx-stat"><b id="ctxQSuccess">0</b><span>已完成</span></div>
+          <div class="ctx-stat"><b id="ctxQFailed">0</b><span>失败 / 取消</span></div>
+          <div class="ctx-stat"><b id="ctxQActive">0</b><span>进行中合计</span></div>
+        </div>
+        <div class="ctx-cap">队列操作</div>
+        <div class="ctx-links">
+          <button type="button" class="ctx-link" data-ctx-act="queue-refresh">刷新队列</button>
+          <button type="button" class="ctx-link" data-ctx-act="queue-clear">清理已结束</button>
+          <button type="button" class="ctx-link" data-goto-page="generate">回到创作台</button>
+        </div>
+        <p class="ctx-note">任务名即输出文件名，直接显示在队列列表；「载入参数」可把历史任务回填到创作台。</p>
+      </div>
+
+      <!-- 模型库 -->
+      <div class="ctx-panel" data-ctx-panel="models" hidden>
+        <div class="ctx-cap">模型库分区</div>
+        <div class="ctx-assets">
+          <button type="button" class="ctx-item" data-ctx-scroll="#singularityBanner"><b>Singularity V3 一键准备</b><span class="cs">下载 → 转换 → AdaLN 缓存 → 预设</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#modelsLocalCard"><b>本地模型</b><span class="cs" id="ctxModelsLocalSub">扫描模型根目录</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#modelsCatalogCard"><b>推荐模型</b><span class="cs">HF / hf-mirror / ModelScope</span></button>
+        </div>
+        <div class="ctx-cap">下载源</div>
+        <div class="ctx-links" id="ctxDlSource">
+          <button type="button" class="ctx-link" data-ctx-dlsource="huggingface">HuggingFace</button>
+          <button type="button" class="ctx-link" data-ctx-dlsource="hf-mirror">hf-mirror 镜像</button>
+          <button type="button" class="ctx-link" data-ctx-dlsource="modelscope">ModelScope</button>
+        </div>
+        <div class="ctx-cap">快捷操作</div>
+        <div class="ctx-links">
+          <button type="button" class="ctx-link" data-ctx-act="models-rescan">重新扫描</button>
+          <button type="button" class="ctx-link" data-ctx-act="models-open-dir">打开模型目录</button>
+        </div>
+        <p class="ctx-note">下载命令按当前下载源生成；Singularity V3 下载 BF16 后点「转换并生成缓存」即可直接使用。</p>
+      </div>
+
+      <!-- 技能 -->
+      <div class="ctx-panel" data-ctx-panel="skills" hidden>
+        <div class="ctx-cap">技能库概览</div>
+        <div class="ctx-stats">
+          <div class="ctx-stat"><b id="ctxSkillsAll">0</b><span>全部技能</span></div>
+          <div class="ctx-stat"><b id="ctxSkillsRecipe">0</b><span>带配方</span></div>
+          <div class="ctx-stat"><b id="ctxSkillsUser">0</b><span>用户技能</span></div>
+        </div>
+        <div class="ctx-cap">快捷操作</div>
+        <div class="ctx-links">
+          <button type="button" class="ctx-link" data-ctx-act="skills-install-url">从链接安装</button>
+          <button type="button" class="ctx-link" data-ctx-act="skills-import-zip">从 ZIP 安装</button>
+          <button type="button" class="ctx-link" data-ctx-act="skills-new">＋ 新建技能</button>
+          <button type="button" class="ctx-link" data-ctx-act="skills-import-folder">导入技能文件夹</button>
+          <button type="button" class="ctx-link" data-ctx-act="skills-import-file">导入技能文件</button>
+          <button type="button" class="ctx-link" data-ctx-act="skills-open-dir">打开技能目录</button>
+        </div>
+        <div class="ctx-cap">技能列表</div>
+        <div class="recipe-list" id="ctxSkillsList"></div>
+        <p class="ctx-note">点击带配方的技能可直接套用到创作台；仅说明文档的技能请到技能卡片查看说明。</p>
+      </div>
+
+      <!-- 运行日志 -->
+      <div class="ctx-panel" data-ctx-panel="logs" hidden>
+        <div class="ctx-cap">日志分区</div>
+        <div class="ctx-assets">
+          <button type="button" class="ctx-item" data-ctx-scroll="#logsRunCard"><b>当前运行</b><span class="cs" id="ctxLogRunSub">实时运行日志</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#logsAppCard"><b>应用日志</b><span class="cs">logs\app.log</span></button>
+        </div>
+        <div class="ctx-cap">快捷操作</div>
+        <div class="ctx-links">
+          <button type="button" class="ctx-link" data-ctx-act="logs-refresh">刷新</button>
+          <button type="button" class="ctx-link" data-ctx-act="logs-open-dir">打开日志目录</button>
+          <button type="button" class="ctx-link" data-ctx-act="logs-clear">清空应用日志</button>
+        </div>
+        <p class="ctx-note">每个任务的完整日志另存于 logs\run-&lt;任务ID&gt;.log，可在队列的「日志」按钮查看。</p>
+      </div>
+
+      <!-- 环境与设置 -->
+      <div class="ctx-panel" data-ctx-panel="settings" hidden>
+        <div class="ctx-cap">设置分区</div>
+        <div class="ctx-assets">
+          <button type="button" class="ctx-item" data-ctx-scroll="#settingsEnvCard"><b>LightX2V 环境</b><span class="cs">目录 / 计算后端 / 设备变量 / CLI 风格</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#settingsEngineHead"><b>引擎与运行环境</b><span class="cs">下载更新 · 选项 · 日志</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#engineStepsCard"><b>安装进度</b><span class="cs">5 步幂等安装 · 安装日志</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#settingsReportCard"><b>环境检测</b><span class="cs">检测报告与重新检测</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#settingsAboutCard"><b>数据与关于</b><span class="cs">数据目录 / 配置文件 / 版本</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#settingsSupportCard"><b>支持与打赏</b><span class="cs">联系方式 / 打赏二维码</span></button>
+        </div>
+        <p class="ctx-note">设置改动后请点页面右上角「保存并重新检测」生效。</p>
+      </div>
+    </aside>
+
+    <main class="main" id="appScroll">
+      <!-- ============ 创作台 ============ -->
+      <section id="page-generate" class="page active">
+        <!-- 极简模式顶栏（参考 Tela Precision 顶栏：面包屑 + 状态 + 硬件/环境胶囊 + 主 CTA） -->
+        <div class="min-topbar" id="minTopbar">
+          <div class="min-crumb">
+            <span class="min-badge">极简</span>
+            <i>/</i>
+            <b id="minCrumbTask">文生视频</b>
+            <span class="hint" id="minCrumbDesc">文字直接生成视频</span>
+          </div>
+          <div class="min-top-actions">
+            <span class="status" id="minStatusText">就绪</span>
+            <button type="button" class="min-env-pill" id="minEnvPill" title="运行环境状态：点击打开环境与设置">
+              <i class="dot-i" id="minEnvDot"></i>
+              <span id="minEnvText">环境检测中…</span>
+            </button>
+            <button type="button" class="danger" id="minStopBtn" hidden>■ 停止</button>
+            <button type="button" class="primary" id="minRunBtn">▶ 开始生成</button>
+          </div>
+        </div>
+
+        <!-- 极简模式不支持的进阶任务（S2V / I2I / MiniMax-H3 等）提示：不篡改用户原表单，明确引导 -->
+        <section class="card full min-blocked" id="minTaskBlocked" hidden>
+          <h2>当前任务不属于极简模式</h2>
+          <p class="hint" id="minTaskBlockedDesc">极简模式只保留 4 个常用单次任务（文生视频、图生视频、首尾帧、文生图）。当前任务配置已保留，请切换到工作台继续，或切到极简支持的任务。</p>
+          <div class="row wrap">
+            <button type="button" class="primary mini primary-mini" id="minBlockedSwitchBtn">切到文生视频</button>
+            <button type="button" class="mini" id="minBlockedWorkbenchBtn">在工作台继续 →</button>
+          </div>
+        </section>
+
+        <div class="page-head whead">
+          <div>
+            <div class="crumb"><span>创作台</span><i>/</i><b id="crumbTask">文生视频</b></div>
+            <h1>创作台 <span class="h-tag mono" id="genModeTag">极简 · 单次出片</span></h1>
+            <p class="hint">选择模型与配置，填写提示词与生成参数，由外部 LightX2V 环境执行推理（不打包引擎与模型）；支持 LoRA、MiniMax-H3 音视频任务与技能一键套用。</p>
+          </div>
+        </div>
+
+        <!-- 主操作栏：工作台置顶吸附（不遮挡表单）；极简模式隐藏并使用顶栏 CTA -->
+        <div class="actionbar" id="actionbar">
+          <button id="runBtn" class="primary" type="button">▶ 开始生成</button>
+          <button id="enqueueBtn" type="button">＋ 加入队列</button>
+          <button id="stopBtn" class="danger" type="button" disabled>■ 停止</button>
+          <span class="spacer"></span>
+          <span class="status" id="statusText">就绪</span>
+        </div>
+
+        <div class="studio-workspace" id="studioWorkspace">
+          <div class="form-pane" id="formPane">
+            <div class="grid">
+              <!-- 模型与配置 -->
+              <section class="card gen-card gen-card-model" id="modelCard">
+                <div class="row card-head">
+                  <h2>模型与配置</h2>
+                  <span class="step-no mono">01</span>
+                </div>
+                <div class="row two gen-pick-row">
+                  <div class="field grow">
+                    <label for="modelQuick">从模型库快速选择</label>
+                    <select id="modelQuick"><option value="">— 模型库目录 —</option></select>
+                  </div>
+                  <div class="field grow">
+                    <label for="configQuick">按任务快速选配置</label>
+                    <select id="configQuick"><option value="">— 从 configs 目录选择 —</option></select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="modelPath">模型目录 <code class="flag">--model_path</code></label>
+                  <div class="row">
+                    <input id="modelPath" class="grow" type="text" list="modelDirList" autocomplete="off" placeholder="选择或输入模型所在文件夹">
+                    <button class="mini" id="pickModelPathBtn" type="button">浏览</button>
+                  </div>
+                  <datalist id="modelDirList"></datalist>
+                </div>
+                <div class="field">
+                  <label for="configJson">配置文件 <code class="flag">--config_json</code></label>
+                  <div class="row">
+                    <input id="configJson" class="grow" type="text" list="configList" autocomplete="off" placeholder="configs/wan/wan_t2v.json">
+                    <button class="mini" id="pickConfigBtn" type="button">浏览</button>
+                  </div>
+                  <datalist id="configList"></datalist>
+                </div>
+                <div class="row two gen-adv-pair" data-min-only="pro">
+                  <div class="field grow">
+                    <label for="modelCls">模型实现 <code class="flag">--model_cls</code></label>
+                    <input id="modelCls" type="text" list="modelClsList" autocomplete="off" placeholder="wan2.1 / minimax_h3 / magi2 / qwen_image_21 …">
+                    <datalist id="modelClsList"></datalist>
+                  </div>
+                  <div class="field grow">
+                    <label for="task">任务类型 <code class="flag">--task</code></label>
+                    <input id="task" type="text" list="taskList" autocomplete="off" placeholder="t2v / i2v / flf2v / s2v / t2i …">
+                    <datalist id="taskList"></datalist>
+                  </div>
+                </div>
+                <div class="hint gen-note" id="cliModeHint" data-min-only="pro">CLI 风格：检测中…</div>
+                <div class="hint gen-note" id="h3EditConfigHint" hidden data-min-only="pro">MiniMax-H3 视频编辑（animate / replace / subject_replace / remake）需要先在 LightX2V 目录准备自备配置 configs/minimax_h3/&lt;model_cls&gt;.json（model_variant=ref2av）；在输入素材中提供驱动视频与参考图，附加参数可写 --reference_roles / --guide_scale / --edit_range。</div>
+                <div class="hint gen-note" id="loraSummary" data-min-only="pro">LoRA：未添加（在下方「LoRA 加速与风格」中添加）</div>
+              </section>
+
+              <!-- 输入素材 -->
+              <section class="card gen-card gen-card-inputs" id="inputsCard">
+                <div class="row card-head"><h2>输入素材</h2><span class="step-no mono">02</span></div>
+                <div class="field" id="imageField">
+                  <label for="imagePath">输入图片 <code class="flag">--image_path</code></label>
+                  <div class="row">
+                    <input id="imagePath" class="grow" type="text" placeholder="首帧 / 参考图片路径">
+                    <button class="mini" id="pickImageBtn" type="button">选择</button>
+                    <button class="mini" type="button" data-assetpick="imagePath" title="从资产中心参考素材库选择图片">素材库</button>
+                    <button class="mini" id="clearImageBtn" type="button">清除</button>
+                  </div>
+                  <div class="img-preview" id="imagePreviewWrap" hidden><img id="imagePreview" alt="输入图片预览"></div>
+                </div>
+                <div class="field" id="videoPathField" hidden>
+                  <label for="videoPath">输入视频（超分 / 视频重绘） <code class="flag">--video_path</code></label>
+                  <div class="row">
+                    <input id="videoPath" class="grow" type="text" placeholder="输入视频路径（mp4 / mov / webm / mkv）">
+                    <button class="mini" id="pickVideoBtn" type="button">选择</button>
+                    <button class="mini" type="button" data-assetpick="videoPath" title="从资产中心参考素材库选择视频">素材库</button>
+                    <button class="mini" id="clearVideoBtn" type="button">清除</button>
+                  </div>
+                </div>
+                <div class="field" id="lastFrameField">
+                  <label for="lastFramePath">尾帧图片 <code class="flag">--last_frame_path</code></label>
+                  <div class="row">
+                    <input id="lastFramePath" class="grow" type="text" placeholder="结束帧图片路径">
+                    <button class="mini" id="pickLastBtn" type="button">选择</button>
+                    <button class="mini" type="button" data-assetpick="lastFramePath" title="从资产中心参考素材库选择图片">素材库</button>
+                    <button class="mini" id="clearLastBtn" type="button">清除</button>
+                  </div>
+                  <div class="img-preview" id="lastPreviewWrap" hidden><img id="lastPreview" alt="尾帧预览"></div>
+                </div>
+                <div class="field" id="audioField">
+                  <label for="audioPath">音频 <code class="flag">--audio_path</code></label>
+                  <div class="row">
+                    <input id="audioPath" class="grow" type="text" placeholder="驱动音频路径">
+                    <button class="mini" id="pickAudioBtn" type="button">选择</button>
+                    <button class="mini" type="button" data-assetpick="audioPath" title="从资产中心参考素材库选择音频">素材库</button>
+                    <button class="mini" id="clearAudioBtn" type="button">清除</button>
+                  </div>
+                </div>
+                <div class="field ref-field" id="refImageField" hidden>
+                  <label for="refImagePaths">参考图片（每行一个，可用 &lt;Picture 1&gt; 指代）</label>
+                  <textarea id="refImagePaths" rows="2" placeholder="例如 D:\refs\role.png&#10;每行一个图片路径；可点「添加文件」多选，或把多张图片直接拖进来"></textarea>
+                  <div class="row wrap">
+                    <button class="mini" id="pickRefImagesBtn" type="button">添加文件</button>
+                    <button class="mini" type="button" data-assetpick="refImagePaths" title="从资产中心参考素材库添加图片">素材库</button>
+                    <button class="mini" id="clearRefImagesBtn" type="button">清空</button>
+                  </div>
+                </div>
+                <div class="field ref-field" id="refVideoField" hidden>
+                  <label for="refVideoPaths">参考视频（每行一个，可多段）</label>
+                  <textarea id="refVideoPaths" rows="2" placeholder="每行一个视频路径（mp4 / mov / webm / mkv），可拖入多个文件"></textarea>
+                  <div class="row wrap">
+                    <button class="mini" id="pickRefVideosBtn" type="button">添加文件</button>
+                    <button class="mini" type="button" data-assetpick="refVideoPaths" title="从资产中心参考素材库添加视频">素材库</button>
+                    <button class="mini" id="clearRefVideosBtn" type="button">清空</button>
+                  </div>
+                </div>
+                <div class="field ref-field" id="refAudioField" hidden>
+                  <label for="refAudioPaths">参考音频（可选，每行一个）</label>
+                  <textarea id="refAudioPaths" rows="2" placeholder="每行一个音频路径（wav / mp3 / flac / m4a），可拖入多个文件"></textarea>
+                  <div class="row wrap">
+                    <button class="mini" id="pickRefAudiosBtn" type="button">添加文件</button>
+                    <button class="mini" type="button" data-assetpick="refAudioPaths" title="从资产中心参考素材库添加音频">素材库</button>
+                    <button class="mini" id="clearRefAudiosBtn" type="button">清空</button>
+                  </div>
+                </div>
+                <div class="hint" id="refHint" hidden>ref2av：至少提供一类参考素材；多个文件可按「添加文件」多选后一次加入。</div>
+                <div class="hint" id="inputsHint">当前任务无需输入素材：直接填写提示词生成即可。</div>
+              </section>
+
+              <!-- 提示词 -->
+              <section class="card gen-card gen-card-prompt" id="promptCard">
+                <div class="row card-head">
+                  <h2>提示词</h2>
+                  <span class="step-no mono">03</span>
+                  <span class="hint prompt-count mono" id="promptCount">0 字</span>
+                </div>
+                <div class="field prompt-field">
+                  <div class="row label-row">
+                    <label for="prompt">画面描述 <code class="flag">--prompt</code></label>
+                    <div class="row wrap prompt-tools">
+                      <button class="mini" id="expandPromptBtn" type="button" title="打开独立大输入框编辑提示词">⤢ 放大编辑</button>
+                      <button class="mini" id="savePromptBtn" type="button" title="把当前提示词保存到资产中心「提示词」">保存提示词</button>
+                      <button class="mini" id="openPromptLibBtn" type="button" title="打开资产中心 · 提示词库">提示词库</button>
+                    </div>
+                  </div>
+                  <textarea id="prompt" rows="9" aria-describedby="promptDblHint" placeholder="描述你想生成的画面…"></textarea>
+                  <div class="prompt-foot">
+                    <span class="hint prompt-dbl-hint" id="promptDblHint">双击输入框空白区域可放大编辑</span>
+                    <span class="spacer"></span>
+                    <span class="hint mono" id="promptLines">0 行</span>
+                  </div>
+                </div>
+                <div class="field" id="negativePromptField">
+                  <label for="negativePrompt">负向提示词 <code class="flag">--negative_prompt</code></label>
+                  <textarea id="negativePrompt" rows="3" placeholder="可留空：描述不想出现在画面中的元素"></textarea>
+                </div>
+                <div class="hint" id="h3PromptHint" hidden>MiniMax-H3 不使用 negative_prompt（已自动隐藏）：声音与配乐直接写在提示词里，例如 <code>overall_soundscape:</code> 环境声、<code>non_diegetic_music:</code> 配乐（没有可写 N/A）。可到「技能」套用 MiniMax-H3 示例模板。</div>
+                <div class="hint" id="noNegativeHint" hidden></div>
+              </section>
+
+              <!-- 生成参数 -->
+              <section class="card gen-card gen-card-params" id="genParamsCard" data-min-step-ignore>
+                <div class="row card-head">
+                  <h2>生成参数</h2>
+                  <span class="step-no mono">04</span>
+                </div>
+                <div id="videoDims">
+                  <div class="row two param-pair">
+                    <div class="field grow">
+                      <label for="sizePreset">分辨率预设</label>
+                      <select id="sizePreset">
+                        <option value="custom">自定义</option>
+                        <option value="832,480">832 × 480（480P 横屏）</option>
+                        <option value="480,832">480 × 832（480P 竖屏）</option>
+                        <option value="1280,720">1280 × 720（720P 横屏）</option>
+                        <option value="720,1280">720 × 1280（720P 竖屏）</option>
+                        <option value="1024,576">1024 × 576（16:9）</option>
+                        <option value="1280,736">1280 × 736（720P 宽屏）</option>
+                        <option value="1024,1024">1024 × 1024（方形）</option>
+                        <option value="960,544">960 × 544（MiniMax-H3 768P 横屏）</option>
+                        <option value="544,960">544 × 960（MiniMax-H3 768P 竖屏）</option>
+                      </select>
+                    </div>
+                    <div class="field grow">
+                      <label for="numFrames" id="framesLabel">视频帧数 num_frames（常见 4n+1：49 / 81 / 121）</label>
+                      <div class="row">
+                        <input id="numFrames" class="grow" type="number" min="1" max="2000" step="4">
+                        <span class="hint" id="framesHint"></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="pixelDims" data-min-only="pro">
+                  <div class="field">
+                    <label for="width" id="dimsLabel">宽 × 高（16 的倍数，16~4096）</label>
+                    <div class="row">
+                      <input id="width" type="number" min="16" max="4096" step="16" aria-label="宽">
+                      <span class="x-sep">×</span>
+                      <input id="height" type="number" min="16" max="4096" step="16" aria-label="高">
+                    </div>
+                  </div>
+                </div>
+
+                <div id="imageDims" hidden>
+                  <div class="field" id="ratioField">
+                    <label>画幅比例 aspect_ratio（--aspect_ratio）</label>
+                    <div class="row" id="ratioRow">
+                      <button type="button" class="mini ratio-btn" data-ratio="1:1">1:1</button>
+                      <button type="button" class="mini ratio-btn" data-ratio="16:9">16:9</button>
+                      <button type="button" class="mini ratio-btn" data-ratio="9:16">9:16</button>
+                      <button type="button" class="mini ratio-btn" data-ratio="4:3">4:3</button>
+                      <button type="button" class="mini ratio-btn" data-ratio="3:4">3:4</button>
+                      <button type="button" class="mini ratio-btn" data-ratio="21:9">21:9</button>
+                    </div>
+                    <input id="aspectRatio" type="hidden">
+                  </div>
+                  <div class="field" id="imageQualityField" hidden>
+                    <label for="imageQuality">输出质量 quality（--quality，0–100，可选；MiniMax-H3-Image）</label>
+                    <input id="imageQuality" type="number" min="0" max="100" step="1" placeholder="留空使用默认（PNG 忽略该参数）">
+                  </div>
+                  <div class="field" id="qwenResolutionField" hidden>
+                    <label for="qwenResolution">参考图与自动输出分辨率 resolution（--resolution，可选；Qwen-Image-2.1）</label>
+                    <input id="qwenResolution" type="number" min="1" step="1" placeholder="留空使用配置（如 1024 / 2048）">
+                  </div>
+                </div>
+
+                <div id="magi2Dims" hidden>
+                  <div class="row two">
+                    <div class="field grow">
+                      <label for="seconds">时长 seconds（--seconds，秒）</label>
+                      <input id="seconds" type="number" min="1" max="3600" step="0.5" placeholder="10.0">
+                    </div>
+                    <div class="field grow">
+                      <label for="fps">帧率 fps（--fps）</label>
+                      <select id="fps">
+                        <option value="25">25 fps</option>
+                        <option value="12.5">12.5 fps</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="field" data-min-only="pro">
+                    <label for="magiResolution">分辨率 resolution（--resolution）</label>
+                    <select id="magiResolution">
+                      <option value="720p">720p（默认）</option>
+                      <option value="540p">540p</option>
+                    </select>
+                  </div>
+                  <label class="row check-row" data-min-only="pro">
+                    <input id="progressiveResolution" type="checkbox">
+                    <span>变分辨率推理 --progressive_resolution（540p 去噪 16 步 → 720p 精修 4 步）</span>
+                  </label>
+                  <div class="field" data-min-only="pro">
+                    <label for="referenceGroups">多模态参考组 reference_groups（--reference_groups，JSON 数组，可选）</label>
+                    <textarea id="referenceGroups" rows="2" placeholder='例如 [{"image_path":"D:\\refs\\role.png"}]；视频 / 音频组可写 {"video_path":"a.mp4","audio_path":"b.wav"} 或 {"audio_path":"c.wav"}'></textarea>
+                  </div>
+                </div>
+
+                <div id="srDims" hidden>
+                  <div class="field">
+                    <label for="srRatio">超分倍率 sr_ratio（--sr_ratio）</label>
+                    <input id="srRatio" type="text" list="srRatioList" placeholder="2 或 4（留空按模型默认：x2=2、x4=4）">
+                    <datalist id="srRatioList">
+                      <option value="2"></option>
+                      <option value="4"></option>
+                    </datalist>
+                    <div class="hint">RelayVSR x2 固定 2×、x4 默认 4×；SwiftVR / SeedVR2 可填其他倍率，或通过附加 CLI 参数传 --size 高 宽。超分任务不使用提示词（prompt / negative_prompt 会忽略）。</div>
+                  </div>
+                </div>
+
+                <div class="row two param-sampling" data-min-only="pro">
+                  <div class="field grow">
+                    <label for="seed">随机种子 seed（--seed）</label>
+                    <div class="row">
+                      <input id="seed" class="grow" type="number" min="0" step="1">
+                      <button type="button" class="mini" id="randSeedBtn" title="生成随机种子">随机</button>
+                    </div>
+                  </div>
+                  <div class="field grow">
+                    <label for="inferSteps">推理步数覆盖（0 = 使用配置文件）</label>
+                    <input id="inferSteps" type="number" min="0" max="1000" step="1">
+                  </div>
+                </div>
+              </section>
+
+              <!-- 输出与高级选项 -->
+              <section class="card gen-card gen-card-output" id="outputCard">
+                <div class="row card-head"><h2>输出设置</h2><span class="step-no mono">05</span></div>
+                <div class="field">
+                  <label for="outputName">输出文件名</label>
+                  <input id="outputName" type="text" placeholder="output.mp4">
+                </div>
+                <div class="field">
+                  <label for="outputDir">输出目录（留空默认 outputs）</label>
+                  <div class="row">
+                    <input id="outputDir" class="grow" type="text" placeholder="输出目录（留空默认 outputs）">
+                    <button class="mini" id="pickOutputDirBtn" type="button">浏览</button>
+                  </div>
+                </div>
+                <div class="hint output-hint" id="outputPathHint">最终输出：—</div>
+                <div class="gen-adv">
+                  <div class="gen-subhead">高级选项</div>
+                  <div class="field" id="modelVariantField" data-min-only="pro">
+                    <label for="modelVariant">模型变体 <code class="flag">--model-variant</code></label>
+                    <input id="modelVariant" type="text" placeholder="如 480p_t2v / 720p_i2v（留空则用配置）">
+                  </div>
+                  <div class="field" id="h3VariantField" hidden data-min-only="pro">
+                    <label for="h3Variant">模型变体 <code class="flag">--model-variant</code>（MiniMax-H3 权重分区）</label>
+                    <select id="h3Variant">
+                      <option value="fl2av">fl2av — 文生音视频 / 图生音视频 / 尾帧 / 首尾帧（transformer）</option>
+                      <option value="ref2av">ref2av — 参考生音视频（transformer_ref）</option>
+                    </select>
+                    <div class="hint">ref2av 任务必须用 ref2av；其余 H3 任务用 fl2av（留空时自动按任务推断）。</div>
+                  </div>
+                  <div class="field" data-min-only="pro">
+                    <label for="extraArgs">附加 CLI 参数 <span class="hint">（可选，追加到命令末尾）</span></label>
+                    <input id="extraArgs" type="text" placeholder="例如 --attn_type sage_attn2 或 --use_prompt_enhancer">
+                  </div>
+                  <label class="row check-row" id="enhancerRow" data-min-only="pro">
+                    <input id="usePromptEnhancer" type="checkbox">
+                    <span>启用提示词增强 --use_prompt_enhancer（仅经典 CLI 支持）</span>
+                  </label>
+                  <div class="hint" data-min-only="pro">
+                    经典 CLI（旧版 infer.py）不接受 <code>--size / --num_frames</code>：GUI 会自动生成配置覆盖副本（target_width / target_height / target_video_length / infer_steps）；
+                    添加 LoRA 时，新旧 CLI 都会把 <code>lora_configs</code> 写入覆盖副本 —— 都不会修改你的原始 config_json。
+                  </div>
+                </div>
+              </section>
+
+              <!-- LoRA 加速与风格 -->
+              <section class="card full gen-card gen-card-lora" id="loraCard">
+                <div class="row wrap card-head">
+                  <h2>LoRA 加速与风格</h2>
+                  <span class="step-no mono">06</span>
+                  <span class="hint" id="loraCountHint"></span>
+                  <button class="mini" id="addLoraBtn" type="button">＋ 添加 LoRA 文件</button>
+                </div>
+                <div class="row wrap lora-quick-row">
+                  <label for="loraQuick" class="hint">从模型目录已下载的 LoRA 文件快速添加：</label>
+                  <select id="loraQuick" class="grow"><option value="">— 扫描到的 LoRA 文件（.safetensors / .pt / .bin）—</option></select>
+                </div>
+                <div id="loraList" class="lora-list"></div>
+                <div id="loraEmpty" class="list-empty">尚未添加 LoRA。点「添加 LoRA 文件」选择 .safetensors，或从上面的下拉框选已下载的 LoRA（如 Minimax-h3-Turbo、Wan2.2-Distill-Models）。</div>
+                <div class="row wrap lora-adv-row" data-min-only="pro">
+                  <div class="field grow">
+                    <label for="loraMode">LoRA 模式 lora_mode（写入覆盖配置；留空跟随配置文件）</label>
+                    <select id="loraMode">
+                      <option value="">跟随配置文件（推荐）</option>
+                      <option value="merge">merge — 加载时合并进基础权重（BF16 基础模型）</option>
+                      <option value="separate">separate — 独立 LoRA 分支（量化权重可用）</option>
+                      <option value="consumer">consumer — 融合进 H3 激活/残差（MiniMax-H3 蒸馏配置默认）</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="hint" data-min-only="pro">LoRA 以 <code>lora_configs: [{path, strength, alpha?}]</code> 写入自动生成的配置覆盖副本（新版 CLI 没有 <code>--lora_path</code>），原始 config_json 不会被修改。强度建议 0.5–1.0（0–2）；alpha 仅部分模型需要（如 MiniMax-H3 Turbo / Pika LoRA，常见 128），留空表示由权重文件或配置文件决定。MiniMax-H3 首次使用 LoRA / 换 LoRA 前需按官方文档重新生成 AdaLN cache。</div>
+              </section>
+            </div>
+          </div>
+
+          <!-- 结果栏：舞台 / 最近作品 / 命令预览 / 运行日志 -->
+          <aside class="result-pane" id="resultPane" aria-label="舞台与结果">
+            <section class="card full stage-card" id="stageCard">
+              <div class="row card-head">
+                <h2>舞台</h2>
+                <span class="hint" id="stageInfo"></span>
+                <button class="mini" id="stageOpenBtn" type="button" hidden>打开文件</button>
+                <button class="mini" id="stageDirBtn" type="button" hidden>所在目录</button>
+              </div>
+              <div class="stage-body" id="stageBody">
+                <div class="stage-empty" id="stageEmpty">
+                  <b>还没有可预览的作品</b>
+                  <span>填写左侧参数并开始生成；完成后产物会自动出现在舞台与「最近作品」。</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="card full recent-card" id="recentCard">
+              <div class="row card-head">
+                <h2>最近作品</h2>
+                <span class="hint" id="recentInfo"></span>
+                <button class="mini" id="recentAllBtn" type="button">全部作品 →</button>
+                <button class="mini" id="recentOpenDirBtn" type="button">打开输出目录</button>
+              </div>
+              <div class="recent-strip" id="recentWorks"></div>
+              <div class="list-empty" id="recentEmpty">暂无历史作品。生成成功后产物会自动出现在这里与资产中心「作品」。</div>
+            </section>
+
+            <section class="card full min-hide">
+              <div class="row card-head">
+                <h2>命令预览</h2>
+                <button id="copyCmdBtn" class="mini" type="button">复制命令</button>
+              </div>
+              <pre class="out" id="cmdPreview" data-i18n-skip>—</pre>
+              <div id="previewNotes" class="notes" hidden></div>
+            </section>
+
+            <section class="card full min-hide">
+              <div class="row card-head">
+                <h2>运行日志（当前任务）</h2>
+                <span class="hint" id="runElapsed"></span>
+                <button id="clearRunLogBtn" class="mini" type="button">清空显示</button>
+                <button id="goLogsBtn" class="mini" type="button">全部日志</button>
+              </div>
+              <pre class="log" id="runLog" data-i18n-skip>暂无运行日志</pre>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============ 资产中心 ============ -->
+      <section id="page-assets" class="page">
+        <div class="page-head whead">
+          <div>
+            <div class="crumb"><span>工作台</span><i>/</i><b>资产中心</b></div>
+            <h1>资产中心 <span class="h-tag mono">ASSET HUB</span></h1>
+            <p class="hint">集中管理作品、参考素材、提示词与模型配方，服务连续生产与批量创作。作品来自输出目录扫描与任务记录；参考素材只登记路径、不复制文件。</p>
+          </div>
+          <div class="row wrap">
+            <button class="mini" id="assetsBackBtn" type="button">返回创作台</button>
+            <button class="mini" id="assetsOpenDirBtn" type="button">打开输出目录</button>
+            <button class="mini" id="assetsRefreshBtn" type="button">刷新资产</button>
+          </div>
+        </div>
+
+        <div class="asset-layout">
+          <nav class="asset-tabs" id="assetTabs" aria-label="资产分类">
+            <button type="button" class="tab asset-nav-btn active" data-atab="works">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 15l4.6-4.6 4 4 2.5-2.5 5.9 5.9M8.3 9.2a1.2 1.2 0 1 0 0-.1"/></svg>
+              <span class="asset-nav-text"><b>作品</b><span class="cs">生成作品与参数复用</span></span>
+              <span class="tab-count mono" id="assetCountWorks">0</span>
+            </button>
+            <button type="button" class="tab asset-nav-btn" data-atab="refs">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h4l1.6 2H17.5A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z"/></svg>
+              <span class="asset-nav-text"><b>参考素材</b><span class="cs">角色 / 场景 / 道具</span></span>
+              <span class="tab-count mono" id="assetCountRefs">0</span>
+            </button>
+            <button type="button" class="tab asset-nav-btn" data-atab="prompts">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5Z"/><path d="M7.5 9h9M7.5 12.4h6"/></svg>
+              <span class="asset-nav-text"><b>提示词</b><span class="cs">已保存与临时记录</span></span>
+              <span class="tab-count mono" id="assetCountPrompts">0</span>
+            </button>
+            <button type="button" class="tab asset-nav-btn" data-atab="models">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 0v9m8-4.5L12 12m-8-4.5L12 12m0 9v-9"/></svg>
+              <span class="asset-nav-text"><b>模型与配方</b><span class="cs">模型 / LoRA / 技能</span></span>
+              <span class="tab-count mono" id="assetCountModels">0</span>
+            </button>
+          </nav>
+
+          <div class="asset-content">
+        <section class="asset-panel" id="assetPanelWorks" role="tabpanel" aria-label="作品">
+          <div class="asset-toolbar">
+            <input type="search" id="assetWorkSearch" placeholder="搜索作品名或路径…">
+            <select id="assetWorkKind" aria-label="作品类型">
+              <option value="all">全部作品</option>
+              <option value="video">视频</option>
+              <option value="image">图像</option>
+            </select>
+            <select id="assetWorkSort" aria-label="排序方式">
+              <option value="newest">最新优先</option>
+              <option value="name">按名称</option>
+            </select>
+            <label class="check-inline"><input type="checkbox" id="assetWorkStarred"><span>仅看收藏</span></label>
+            <button type="button" class="mini" id="assetWorksRefresh">刷新</button>
+          </div>
+          <div class="asset-meta" id="assetWorksMeta"></div>
+          <div class="asset-bulkbar" id="assetWorksBulk">
+            <label class="check-inline asset-selall"><input type="checkbox" id="assetWorksSelectAll"><span>全选当前列表</span></label>
+            <span class="hint mono" id="assetWorksSelInfo">已选 0 项</span>
+            <span class="spacer"></span>
+            <button type="button" class="mini danger-mini" id="assetWorksDeleteSel" disabled>删除所选</button>
+            <button type="button" class="mini danger-mini" id="assetWorksClearAll" disabled>清空全部作品</button>
+          </div>
+          <div class="asset-work-grid" id="assetWorksGrid"></div>
+          <div class="pager" id="assetWorksPager" hidden>
+            <button type="button" class="mini" id="assetWorksPrev">上一页</button>
+            <span class="hint mono" id="assetWorksPageInfo">第 1 / 1 页</span>
+            <button type="button" class="mini" id="assetWorksNext">下一页</button>
+          </div>
+          <div class="asset-empty" id="assetWorksEmpty" hidden>
+            <b>暂无作品</b>
+            <span>生成成功后产物会记录路径并出现在这里，可收藏、载入参数、在舞台预览、打开或删除。</span>
+          </div>
+        </section>
+
+        <section class="asset-panel" id="assetPanelRefs" role="tabpanel" aria-label="参考素材" hidden>
+          <div class="asset-toolbar">
+            <input type="search" id="assetRefSearch" placeholder="搜索参考素材名称或路径…">
+            <select id="assetRefType" aria-label="类型">
+              <option value="all">全部类型</option>
+              <option value="image">图片</option>
+              <option value="video">视频</option>
+              <option value="audio">音频</option>
+            </select>
+            <select id="assetRefCategory" aria-label="参考素材分类">
+              <option value="all">全部分类</option>
+              <option value="character">角色</option>
+              <option value="scene">场景</option>
+              <option value="prop">道具</option>
+              <option value="other">其他</option>
+            </select>
+            <button type="button" class="mini primary-mini" id="assetRefImport">＋ 导入参考素材</button>
+          </div>
+          <div class="asset-meta" id="assetRefsMeta"></div>
+          <div class="asset-bulkbar" id="assetRefsBulk">
+            <label class="check-inline asset-selall"><input type="checkbox" id="assetRefsSelectAll"><span>全选当前列表</span></label>
+            <span class="hint mono" id="assetRefsSelInfo">已选 0 项</span>
+            <span class="spacer"></span>
+            <button type="button" class="mini danger-mini" id="assetRefsDeleteSel" disabled>移除所选</button>
+            <button type="button" class="mini danger-mini" id="assetRefsClearAll" disabled>清空参考素材</button>
+          </div>
+          <div class="asset-ref-grid" id="assetRefsGrid"></div>
+          <div class="asset-empty" id="assetRefsEmpty" hidden>
+            <b>暂无参考素材</b>
+            <span>导入角色、场景或道具参考素材（图片 / 视频 / 音频）后，可在这里分类管理与筛选，并在创作页「素材库」一键加入生成。</span>
+          </div>
+        </section>
+
+        <section class="asset-panel" id="assetPanelPrompts" role="tabpanel" aria-label="提示词" hidden>
+          <div class="asset-toolbar">
+            <input type="search" id="assetPromptSearch" placeholder="搜索提示词内容或标题…">
+            <select id="assetPromptScope" aria-label="提示词范围">
+              <option value="all">全部提示词</option>
+              <option value="saved">已保存</option>
+              <option value="temp">临时记录</option>
+            </select>
+            <select id="assetPromptTask" aria-label="按任务类型筛选">
+              <option value="all">全部任务类型</option>
+            </select>
+            <button type="button" class="mini" id="assetPromptsSave">＋ 保存当前提示词</button>
+            <button type="button" class="mini" id="assetPromptsRefresh">刷新</button>
+          </div>
+          <div class="asset-meta" id="assetPromptsMeta"></div>
+          <div class="asset-bulkbar" id="assetPromptsBulk">
+            <label class="check-inline asset-selall"><input type="checkbox" id="assetPromptsSelectAll"><span>全选已保存</span></label>
+            <span class="hint mono" id="assetPromptsSelInfo">已选 0 项</span>
+            <span class="spacer"></span>
+            <button type="button" class="mini danger-mini" id="assetPromptsDeleteSel" disabled>删除所选</button>
+            <button type="button" class="mini danger-mini" id="assetPromptsClearAll" disabled>清空已保存</button>
+          </div>
+          <div class="asset-prompt-list" id="assetPromptsList"></div>
+          <div class="asset-empty" id="assetPromptsEmpty" hidden>
+            <b>暂无提示词资产</b>
+            <span>在创作台提示词卡片点「保存提示词」，或生成任务后自动留下临时记录。</span>
+          </div>
+        </section>
+
+        <section class="asset-panel" id="assetPanelModels" role="tabpanel" aria-label="模型与配方" hidden>
+          <div class="asset-kv" id="assetModelStats"></div>
+          <div class="asset-model-grid">
+            <section class="card asset-model-card">
+              <div class="row card-head"><h3>模型底座</h3><button type="button" class="mini" id="assetOpenModels">打开模型库</button></div>
+              <div class="asset-list" id="assetModelList"></div>
+            </section>
+            <section class="card asset-model-card">
+              <div class="row card-head"><h3>LoRA 与适配器</h3></div>
+              <div class="asset-list" id="assetLoraList"></div>
+            </section>
+            <section class="card asset-model-card">
+              <div class="row card-head"><h3>配方与技能</h3><button type="button" class="mini" id="assetOpenSkills">打开技能库</button></div>
+              <div class="asset-list" id="assetRecipeList"></div>
+            </section>
+          </div>
+        </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 任务队列 ============ -->
+      <section id="page-queue" class="page">
+        <div class="page-head">
+          <div>
+            <h1>任务队列</h1>
+            <p class="hint" id="queueSummary">—</p>
+          </div>
+          <div class="row">
+            <button class="mini" id="queueRefreshBtn" type="button">刷新</button>
+            <button class="mini" id="queueClearBtn" type="button">清理已结束</button>
+          </div>
+        </div>
+
+        <section class="card full" id="queueRunningCard" hidden>
+          <div class="row card-head">
+            <h2>正在运行</h2>
+            <span class="hint" id="queueRunningInfo"></span>
+            <button class="mini danger-mini" id="queueStopBtn" type="button">■ 停止</button>
+          </div>
+          <pre class="log small" id="queueRunLog" data-i18n-skip></pre>
+        </section>
+
+        <section class="card full">
+          <h2>全部任务</h2>
+          <div class="q-table">
+            <div class="q-head">
+              <span>状态</span><span>输出文件名</span><span>任务</span><span>模型</span><span>提示词</span><span>时间</span><span>操作</span>
+            </div>
+            <div id="queueList" class="q-list"></div>
+            <div id="queueEmpty" class="list-empty">队列为空。在「创作台」点击「加入队列」提交任务。</div>
+          </div>
+        </section>
+      </section>
+
+      <!-- ============ 模型库 ============ -->
+      <section id="page-models" class="page">
+        <div class="page-head">
+          <div>
+            <h1>模型库</h1>
+            <p class="hint">扫描模型根目录；模型下载通过外部 huggingface_hub / modelscope CLI 执行，不打包进本程序。下载源三选一：HuggingFace / hf-mirror 国内镜像 / ModelScope。每项标注下载体积与建议预留空间；下载支持断点续传（可暂停后继续，退出后下次启动自动续传未完成任务）。Singularity V3 下载后可在顶部一键转换并生成 AdaLN 缓存。</p>
+          </div>
+          <div class="row">
+            <button class="mini" id="modelsRescanBtn" type="button">重新扫描</button>
+            <button class="mini" id="modelsOpenDirBtn" type="button">打开模型根目录</button>
+          </div>
+        </div>
+
+        <div id="singularityBanner"></div>
+
+        <section class="card full" id="modelsLocalCard">
+          <div class="row card-head">
+            <h2>本地模型</h2>
+            <span class="hint mono" id="modelsDirLabel">—</span>
+          </div>
+          <div id="modelsList" class="model-grid"></div>
+          <div id="modelsEmpty" class="list-empty" hidden>未找到模型目录。请在「环境与设置」设置模型根目录，或使用下方推荐模型下载。</div>
+        </section>
+
+        <section class="card full" id="modelsCatalogCard">
+          <div class="row card-head">
+            <h2>推荐模型（官方仓库）</h2>
+            <span class="hint mono" id="modelsDiskInfo">—</span>
+            <span class="hint">下载源：</span>
+            <div class="seg" id="dlSourceSeg" role="radiogroup" aria-label="模型下载源">
+              <button type="button" class="mini" data-source="huggingface" role="radio" aria-checked="false">HuggingFace</button>
+              <button type="button" class="mini active" data-source="hf-mirror" role="radio" aria-checked="true">hf-mirror 镜像</button>
+              <button type="button" class="mini" data-source="modelscope" role="radio" aria-checked="false">ModelScope</button>
+            </div>
+          </div>
+          <div class="hint" id="dlSourceHint" style="margin:-4px 0 10px">—</div>
+          <div class="catalog" id="modelCatalog"></div>
+        </section>
+      </section>
+
+      <!-- ============ 技能（Skills） ============ -->
+      <section id="page-skills" class="page">
+        <div class="page-head">
+          <div>
+            <h1>技能 Skills</h1>
+            <p class="hint">技能 = <code>SKILL.md</code> 说明 + 配方 JSON（任务 / 模型 / config_json / LoRA / 提示词模板 / 参数）。一键套用到创作台；支持从链接安装、从 ZIP 压缩包安装、导入本地文件夹 / .skill.json、新建与导出。</p>
+          </div>
+          <div class="row wrap">
+            <button class="mini" id="skillsRefreshBtn" type="button">刷新</button>
+            <button class="primary mini primary-mini" id="skillsInstallUrlBtn" type="button">从链接安装</button>
+            <button class="mini" id="skillsImportZipBtn" type="button">从 ZIP 安装</button>
+            <button class="mini" id="skillsImportFolderBtn" type="button">导入技能文件夹</button>
+            <button class="mini" id="skillsImportFileBtn" type="button">导入技能文件</button>
+            <button class="mini" id="skillsNewBtn" type="button">＋ 新建技能</button>
+            <button class="mini" id="skillsOpenDirBtn" type="button">打开技能目录</button>
+          </div>
+        </div>
+        <section class="card full">
+          <div class="row card-head">
+            <h2>技能库</h2>
+            <span class="hint" id="skillsSummary">—</span>
+          </div>
+          <div id="skillsList" class="skill-grid"></div>
+          <div id="skillsEmpty" class="list-empty" hidden>还没有技能。点「从链接安装」或「从 ZIP 安装」获取现成技能，点「新建技能」把当前创作台参数保存成技能，或导入本地技能文件夹。</div>
+        </section>
+      </section>
+
+      <!-- ============ 运行日志 ============ -->
+      <section id="page-logs" class="page">
+        <div class="page-head">
+          <div>
+            <h1>运行日志</h1>
+            <p class="hint">当前运行实时日志 + 应用日志（logs/app.log）</p>
+          </div>
+          <div class="row">
+            <button class="mini" id="logsRefreshBtn" type="button">刷新</button>
+            <button class="mini" id="logsOpenDirBtn" type="button">打开日志目录</button>
+            <button class="mini" id="logsClearBtn" type="button">清空应用日志</button>
+          </div>
+        </div>
+        <section class="card full" id="logsRunCard">
+          <div class="row card-head">
+            <h2>当前运行</h2>
+            <span class="hint" id="logsRunInfo"></span>
+          </div>
+          <pre class="log" id="logsRun" data-i18n-skip>暂无运行中的任务</pre>
+        </section>
+        <section class="card full" id="logsAppCard">
+          <div class="row card-head">
+            <h2>应用日志</h2>
+          </div>
+          <pre class="log small" id="logsApp" data-i18n-skip></pre>
+        </section>
+      </section>
+
+      <!-- ============ 环境与设置 ============ -->
+      <section id="page-settings" class="page">
+        <div class="page-head">
+          <div>
+            <h1>环境与设置</h1>
+            <p class="hint">配置 LightX2V 代码目录、Python 环境与默认目录；便携模式下配置保存在程序同目录的配置文件。</p>
+          </div>
+          <div class="row wrap">
+            <button class="mini settings-back-min" id="settingsBackMinBtn" type="button">← 返回创作台</button>
+            <button class="primary mini primary-mini" id="saveSettingsBtn" type="button">保存并重新检测</button>
+          </div>
+        </div>
+
+        <div class="grid">
+          <section class="card full envcard" id="envCard">
+            <div class="row card-head envcard-bar">
+              <div class="envcard-title">
+                <h2>运行环境</h2>
+              </div>
+              <div class="row wrap envcard-actions">
+                <button class="mini" id="recheckEnvBtn" type="button">重新检测</button>
+                <button class="mini" id="openLxDirBtn" type="button">打开项目目录</button>
+                <button class="mini" id="goEngineBtn" type="button" title="自动下载 LightX2V 引擎并补齐独立 Python 运行环境">引擎与运行环境</button>
+              </div>
+            </div>
+            <div class="kv" id="envSummary">环境检测中…</div>
+            <div class="env-warn" id="envWarn" hidden></div>
+          </section>
+
+          <section class="card" id="settingsEnvCard">
+            <h2>LightX2V 环境</h2>
+            <div class="field">
+              <label for="setLightx2vDir">LightX2V 项目目录（仓库根目录，含 lightx2v/ 与 configs/）</label>
+              <div class="row">
+                <input id="setLightx2vDir" class="grow" type="text" placeholder="例如 D:\LightX2V">
+                <button class="mini" id="pickLxDirBtn" type="button">浏览</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="setPythonExe">Python 解释器（lightx2v 环境的 python.exe；留空自动检测）</label>
+              <div class="row">
+                <input id="setPythonExe" class="grow" type="text" placeholder="自动检测（包内 env / Conda / PATH）">
+                <button class="mini" id="pickPythonBtn" type="button">浏览</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="setModelsDir">模型根目录（模型库扫描与下载目标根目录）</label>
+              <div class="row">
+                <input id="setModelsDir" class="grow" type="text" placeholder="例如 D:\LightX2V\models">
+                <button class="mini" id="pickModelsDirBtn" type="button">浏览</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="setOutputDir">默认输出目录</label>
+              <div class="row">
+                <input id="setOutputDir" class="grow" type="text">
+                <button class="mini" id="pickOutputDir2Btn" type="button">浏览</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="setDeviceBackend">计算后端（GPU / 加速卡类型）</label>
+              <select id="setDeviceBackend">
+                <option value="auto">自动检测（NVIDIA → CUDA；Intel → XPU；AMD / 其他 → 手动）</option>
+                <option value="cuda">NVIDIA CUDA（官方默认路径）</option>
+                <option value="xpu">Intel XPU（Arc / Core Ultra + oneAPI）</option>
+                <option value="rocm">AMD ROCm（需手动配置环境）</option>
+                <option value="other">其他加速卡（需手动配置环境）</option>
+                <option value="cpu">CPU（仅验证界面，一般无法推理视频）</option>
+              </select>
+              <div class="hint">auto 会读取 nvidia-smi 与系统显示设备（Intel Arc / Core Ultra、AMD 等）自动判定；Intel XPU 推理需要 Intel 显卡驱动 + Intel oneAPI Base Toolkit，并参考 LightX2V 官方 Model_Enable_Intel_XPU 说明。</div>
+            </div>
+            <div class="field">
+              <label for="setCudaDevices" id="setDeviceEnvLabel">GPU 设备选择（CUDA_VISIBLE_DEVICES / ONEAPI_DEVICE_SELECTOR / HIP_VISIBLE_DEVICES）</label>
+              <div class="row">
+                <select id="setCudaSelect" class="grow"><option value="">— 从检测到的 GPU 选择 —</option></select>
+                <input id="setCudaDevices" class="grow" type="text" placeholder="例如 0 或 0,1">
+              </div>
+              <div class="hint" id="setDeviceEnvHint">按当前计算后端写入对应环境变量：CUDA → CUDA_VISIBLE_DEVICES；Intel XPU → ONEAPI_DEVICE_SELECTOR=level_zero:&lt;编号&gt;；AMD ROCm → HIP_VISIBLE_DEVICES。</div>
+            </div>
+            <div class="field">
+              <label for="setCliMode">CLI 参数风格</label>
+              <select id="setCliMode">
+                <option value="auto">自动检测（推荐）</option>
+                <option value="modern">新版 CLI（支持 --size / --num_frames）</option>
+                <option value="classic">经典 CLI（旧版 infer.py）</option>
+              </select>
+              <div class="hint" id="setCliModeHint">—</div>
+            </div>
+            <div class="field">
+              <label for="setExtraEnv">额外环境变量（每行 KEY=VALUE，# 开头为注释）</label>
+              <textarea id="setExtraEnv" rows="3" placeholder="HF_ENDPOINT=https://hf-mirror.com"></textarea>
+            </div>
+            <div class="hint">还没有 LightX2V 环境？在下方「引擎与运行环境」可自动下载 LightX2V 源码并补齐独立 Python 运行环境（venv + PyTorch + 依赖），装好后这里会自动填好项目目录与 Python 解释器。</div>
+            <div class="row wrap" style="margin-top:8px">
+              <button class="mini" id="openEngineFromSettings" type="button">查看引擎安装 ↓</button>
+            </div>
+          </section>
+
+          <div class="settings-side-col" id="settingsSideCol">
+            <section class="card" id="settingsReportCard">
+              <div class="row card-head">
+                <h2>环境检测</h2>
+                <button class="mini" id="recheckSettingsBtn" type="button">重新检测</button>
+              </div>
+              <div id="envReport" class="kv report">检测中…</div>
+            </section>
+
+            <section class="card" id="settingsAboutCard">
+              <h2>数据与关于</h2>
+              <div class="kv" id="dataInfo"></div>
+              <div class="row wrap" style="margin-top:12px">
+                <button class="mini" id="openDataDirBtn" type="button">打开数据目录</button>
+                <button class="mini" id="openConfigBtn" type="button">查看配置文件</button>
+                <button class="mini" id="aboutBtn" type="button">关于</button>
+              </div>
+            </section>
+          </div>
+
+          <!-- 引擎与运行环境（2.5.5 并入环境与设置，左侧导航不再单列） -->
+          <div class="settings-engine-head" id="settingsEngineHead">
+            <div class="settings-engine-copy">
+              <h2>引擎与运行环境</h2>
+              <p class="hint">自动下载 LightX2V 源码（引擎），并在独立目录创建 Python 虚拟环境（内置精简 Python 3.12 运行时，无需单独下载）、安装 PyTorch 与 LightX2V 依赖 —— 不改动系统 Python；装好后自动把「LightX2V 环境」指向这套环境。</p>
+              <p class="hint">下载支持断点续传：安装被停止或应用退出后，已下载的引擎源码包会保留；下次启动会自动继续未完成的安装，也可再次点击安装从断点续传（内置精简 Python 运行时随应用内嵌，首次启动检测不到本机可用 Python 时自动解压，无需联网下载；pip 25.1+ 的轮子下载同样启用 --resume-retries）。</p>
+            </div>
+            <div class="row wrap settings-engine-actions">
+              <button class="mini" id="engineRecheckBtn" type="button">重新检测</button>
+              <button class="mini" id="engineOpenRuntimeBtn" type="button">打开运行目录</button>
+            </div>
+          </div>
+
+          <section class="card" id="engineSourceCard">
+            <h2>引擎（LightX2V 源码）</h2>
+            <div class="kv report" id="engineSourceInfo">检测中…</div>
+          </section>
+          <section class="card" id="engineRuntimeCard">
+            <h2>独立运行环境</h2>
+            <div class="kv report" id="engineRuntimeInfo">检测中…</div>
+          </section>
+
+          <section class="card full" id="engineOptionsCard">
+            <h2>安装选项</h2>
+            <div class="row two">
+              <div class="field grow">
+                <label for="engEngineDir">引擎安装目录（LightX2V 源码）</label>
+                <div class="row">
+                  <input id="engEngineDir" class="grow" type="text" placeholder="默认：&lt;数据目录&gt;\runtime\LightX2V">
+                  <button class="mini" id="engPickEngineDirBtn" type="button">浏览</button>
+                </div>
+              </div>
+              <div class="field grow">
+                <label for="engRuntimeDir">运行环境目录（venv / 便携 Python / 下载缓存）</label>
+                <div class="row">
+                  <input id="engRuntimeDir" class="grow" type="text" placeholder="默认：&lt;数据目录&gt;\runtime">
+                  <button class="mini" id="engPickRuntimeDirBtn" type="button">浏览</button>
+                </div>
+              </div>
+            </div>
+            <div class="row two">
+              <div class="field grow">
+                <label for="engSource">引擎源码下载源</label>
+                <select id="engSource">
+                  <option value="ghproxy">gh-proxy 国内加速（推荐）</option>
+                  <option value="gitee">Gitee 社区镜像</option>
+                  <option value="github">GitHub 官方直连</option>
+                  <option value="custom">自定义地址 / 本地 zip</option>
+                </select>
+              </div>
+              <div class="field grow" id="engCustomUrlField" hidden>
+                <label for="engCustomUrl">自定义引擎地址（http(s) zip 链接或本地 zip 路径）</label>
+                <input id="engCustomUrl" type="text" placeholder="https://…/LightX2V-main.zip 或 D:\zips\LightX2V.zip">
+              </div>
+            </div>
+            <div class="row two">
+              <div class="field grow">
+                <label for="engDeviceBackend">计算后端（GPU / 加速卡类型）</label>
+                <select id="engDeviceBackend">
+                  <option value="auto">自动检测（NVIDIA → CUDA；Intel → XPU；AMD / 其他 → 手动）</option>
+                  <option value="cuda">NVIDIA CUDA（官方默认路径）</option>
+                  <option value="xpu">Intel XPU（Arc / Core Ultra + oneAPI）</option>
+                  <option value="rocm">AMD ROCm（需手动配置环境）</option>
+                  <option value="other">其他加速卡（需手动配置环境）</option>
+                  <option value="cpu">CPU（仅验证界面，一般无法推理视频）</option>
+                </select>
+                <div class="hint">自动模式按检测到的硬件判定；显式选择后以手动为准。</div>
+              </div>
+              <div class="field grow">
+                <label for="engTorchCuda">PyTorch 版本 / 计算目标</label>
+                <select id="engTorchCuda">
+                  <option value="auto">自动（推荐：CUDA → cu128；XPU → xpu；无 GPU → cpu）</option>
+                  <option value="cu128">cu128（NVIDIA RTX 50 / 40 / 30 系，推荐）</option>
+                  <option value="cu130">cu130（NVIDIA 较新驱动 / 50 系）</option>
+                  <option value="cu126">cu126（NVIDIA）</option>
+                  <option value="cu124">cu124（NVIDIA）</option>
+                  <option value="xpu">xpu（Intel XPU 官方 wheel）</option>
+                  <option value="cpu">cpu（仅 CPU，无法真正推理视频）</option>
+                </select>
+                <div class="hint" id="engTorchHint">—</div>
+              </div>
+            </div>
+            <div class="row two">
+              <div class="field grow">
+                <label for="engTorchMirror">PyTorch 下载源</label>
+                <select id="engTorchMirror">
+                  <option value="nju">南京大学镜像（国内推荐）</option>
+                  <option value="sjtu">上海交大镜像</option>
+                  <option value="official">PyTorch 官方（download.pytorch.org）</option>
+                </select>
+                <div class="hint">仅 CUDA / CPU 使用所选镜像；Intel XPU 固定使用 PyTorch 官方 xpu 索引。</div>
+              </div>
+              <div class="field grow">
+                <label for="engPypi">PyPI 源（安装 LightX2V 依赖）</label>
+                <select id="engPypi">
+                  <option value="tuna">清华 TUNA（国内推荐）</option>
+                  <option value="aliyun">阿里云镜像</option>
+                  <option value="official">PyPI 官方</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </div>
+            </div>
+            <div class="field" id="engCustomPypiField" hidden>
+              <label for="engCustomPypi">自定义 PyPI 源地址</label>
+              <input id="engCustomPypi" type="text" placeholder="https://pypi.example.com/simple">
+            </div>
+            <div class="field">
+              <label for="engBasePython">基础 Python（用于创建 venv；留空自动探测 3.10–3.12，找不到则解压内置精简便携 Python 3.12，无需下载）</label>
+              <div class="row">
+                <input id="engBasePython" class="grow" type="text" placeholder="自动探测（设置里的 python.exe / PATH / Conda / 已解压的内置 Python）">
+                <button class="mini" id="engPickPythonBtn" type="button">浏览</button>
+              </div>
+            </div>
+            <div class="row wrap eng-checks">
+              <label class="row check-row"><input id="engForceEngine" type="checkbox"><span>强制重新下载 / 更新引擎（已存在时）</span></label>
+              <label class="row check-row"><input id="engReinstall" type="checkbox"><span>重建虚拟环境并重装 PyTorch / LightX2V</span></label>
+              <label class="row check-row"><input id="engSkipTorch" type="checkbox"><span>跳过 PyTorch 安装（我已有可用 torch）</span></label>
+              <label class="row check-row"><input id="engSkipLightx2v" type="checkbox"><span>跳过 LightX2V 依赖安装（只获取源码）</span></label>
+            </div>
+            <div class="hint">完整安装预留约 8–12 GB 磁盘与 10–30 分钟（视网络而定，PyTorch 单个 wheel 约 2–3 GB）；失败会给出退出码与建议，已完成步骤会自动跳过，可放心重试。CUDA 走后端对应环境与 NVIDIA 驱动；Intel XPU 自动安装 PyTorch 官方 xpu wheel，但 LightX2V 的 XPU 算子 / 依赖通常还需要安装 Intel oneAPI Base Toolkit 并按官方 Model_Enable_Intel_XPU 说明配置（AMD ROCm / 其他加速卡请手动配置已有环境）。Flash-Attention / SageAttention 等加速算子属于可选组件，安装完成后请按 LightX2V 官方文档手动安装（SageAttention 在 Windows 需下载与 Python / PyTorch 匹配的预编译 wheel）。</div>
+          </section>
+
+          <div class="actionbar" id="engineActionbar">
+            <button id="engineInstallBtn" class="primary" type="button">⬇ 下载引擎并补齐运行环境</button>
+            <button id="engineStopBtn" class="danger" type="button" disabled>■ 停止安装</button>
+            <span class="spacer"></span>
+            <span class="status" id="engineStatusText">就绪</span>
+          </div>
+
+          <section class="card full" id="engineStepsCard">
+            <div class="row card-head">
+              <h2>安装进度</h2>
+              <span class="hint" id="engineStepsHint"></span>
+            </div>
+            <div id="installSteps" class="steps-list"></div>
+          </section>
+
+          <section class="card full" id="engineLogCard">
+            <div class="row card-head">
+              <h2>安装日志</h2>
+              <button id="engineClearLogBtn" class="mini" type="button">清空显示</button>
+              <button id="engineOpenLogBtn" class="mini" type="button">打开 install.log</button>
+            </div>
+            <pre class="log" id="installLog" data-i18n-skip>暂无安装日志</pre>
+          </section>
+
+          <section class="card" id="settingsSupportCard">
+            <h2>支持与打赏</h2>
+            <div class="support-contact-row">
+              <span>反馈和建议请发邮件：</span>
+              <button type="button" class="about-mail" data-url="mailto:i@codev5.net" title="发送邮件"><span data-i18n-skip>i@codev5.net</span></button>
+            </div>
+            <div class="pay-support-card" id="settingsSupportBlock">
+              <div class="pay-qr-frame">
+                <img id="settingsPayQr" src="assets/pay-qr.svg" width="152" height="152" alt="收款码" draggable="false">
+              </div>
+              <div class="pay-support-copy">
+                <div class="pay-support-title">打赏支持</div>
+                <div class="pay-support-desc">使用支付宝或微信扫码打赏以支持该项目的持续迭代改进~</div>
+              </div>
+            </div>
+          </section>
+        </div>
+        <p class="settings-note hint" id="settingsConfigNote">配置保存在 LightX2V Studio.conf（便携模式：程序同目录）</p>
+      </section>
+    </main>
+  </div>
+
+  <!-- 轻提示 -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- 关于 -->
+  <dialog id="aboutDialog" class="dialog dialog-about">
+    <div class="dialog-head">
+      <h2 id="aboutTitle">关于 LightX2V Studio</h2>
+      <button class="mini dialog-close" data-close="aboutDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <div class="about-main">
+        <div class="about-copy">
+          <p><b>LightX2V Studio</b> 是 LightX2V 推理框架的独立图形工作台：不打包引擎与模型，通过外部 Python 环境调度
+            <code>python -m lightx2v.infer</code> 完成视频 / 图像 / 音视频生成，并提供极简 / 工作台双模式、资产中心（作品 / 参考素材 / 提示词 / 模型与配方）、
+            引擎与环境一键安装、多源模型下载、LoRA、任务队列、技能（Skills）与日志查看。</p>
+          <div class="kv" id="aboutInfo"></div>
+          <div class="row wrap" style="margin-top:12px">
+            <button class="mini" data-url="https://github.com/ModelTC/LightX2V" type="button">LightX2V GitHub</button>
+            <button class="mini" data-url="https://lightx2v-zhcn.readthedocs.io/zh-cn/latest/" type="button">中文文档</button>
+            <button class="mini" data-url="https://huggingface.co/lightx2v" type="button">HuggingFace</button>
+            <button class="mini" data-url="https://modelscope.cn/organization/lightx2v" type="button">ModelScope</button>
+          </div>
+          <div class="about-contact">
+            <span>反馈和建议请发邮件：</span>
+            <button type="button" class="about-mail" data-url="mailto:i@codev5.net" title="发送邮件"><span data-i18n-skip>i@codev5.net</span></button>
+          </div>
+        </div>
+        <img id="aboutLogo" class="about-logo" src="assets/logo.svg" width="104" height="104" alt="" draggable="false">
+      </div>
+      <div class="pay-support-card" id="aboutSupportCard">
+        <div class="pay-qr-frame">
+          <img id="aboutPayQr" src="assets/pay-qr.svg" width="152" height="152" alt="收款码" draggable="false">
+        </div>
+        <div class="pay-support-copy">
+          <div class="pay-support-title">打赏支持</div>
+          <div class="pay-support-desc">使用支付宝或微信扫码打赏以支持该项目的持续迭代改进~</div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 任务日志 -->
+  <dialog id="logDialog" class="dialog dialog-wide">
+    <div class="dialog-head">
+      <h2 id="logDialogTitle">任务日志</h2>
+      <button class="mini dialog-close" data-close="logDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <pre class="log" id="logDialogBody" data-i18n-skip></pre>
+    </div>
+  </dialog>
+
+  <!-- 技能详情 -->
+  <dialog id="skillViewDialog" class="dialog dialog-wide">
+    <div class="dialog-head">
+      <h2 id="skillViewTitle">技能详情</h2>
+      <button class="mini dialog-close" data-close="skillViewDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <div class="kv" id="skillViewMeta"></div>
+      <h3 class="dialog-sub">说明（SKILL.md）</h3>
+      <pre class="log small skill-md-view" id="skillViewBody" data-i18n-skip></pre>
+      <h3 class="dialog-sub">配方（skill.json）</h3>
+      <pre class="out small" id="skillViewRecipe" data-i18n-skip></pre>
+      <div class="row wrap" style="margin-top:12px">
+        <button class="primary mini primary-mini" id="skillViewApplyBtn" type="button">套用到创作台</button>
+        <button class="mini" id="skillViewExportBtn" type="button">导出 .skill.json</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 从链接安装技能 -->
+  <dialog id="skillInstallUrlDialog" class="dialog dialog-wide">
+    <div class="dialog-head">
+      <h2>从链接安装技能</h2>
+      <button class="mini dialog-close" data-close="skillInstallUrlDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <p class="hint">支持 GitHub 仓库链接、ZIP 压缩包直链、raw SKILL.md 或 .skill.json 导出文件链接（仅 http / https）。自动识别压缩包内的单个或多个技能，保留 skill.json 配方与技能目录里的资源文件。</p>
+      <div class="field">
+        <label for="skillInstallUrlInput">技能链接</label>
+        <input id="skillInstallUrlInput" type="text" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo 或 https://…/skill.zip 或 https://…/SKILL.md">
+      </div>
+      <div class="hint" id="skillInstallUrlHint">GitHub 仓库链接会自动下载默认分支 ZIP；GitHub 文件页（/blob/…）会自动转为 raw 地址。国内网络较慢时可改用 ZIP 镜像直链或「从 ZIP 安装」。</div>
+      <div class="row wrap min-dialog-foot">
+        <button class="primary mini primary-mini" id="skillInstallUrlConfirm" type="button">下载并安装</button>
+        <button class="mini" data-close="skillInstallUrlDialog" type="button">取消</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 新建技能 -->
+  <dialog id="skillNewDialog" class="dialog dialog-wide">
+    <div class="dialog-head">
+      <h2>新建技能（把当前创作台参数保存为技能）</h2>
+      <button class="mini dialog-close" data-close="skillNewDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <div class="row two">
+        <div class="field grow">
+          <label for="skillNewTitle">技能名称</label>
+          <input id="skillNewTitle" type="text" placeholder="例如：雨夜霓虹 · Wan 图生视频">
+        </div>
+        <div class="field grow">
+          <label for="skillNewId">技能标识（小写字母 / 数字 / - / _）</label>
+          <input id="skillNewId" type="text" placeholder="例如：rainy-neon-i2v">
+        </div>
+      </div>
+      <div class="field">
+        <label for="skillNewDesc">一句话描述</label>
+        <input id="skillNewDesc" type="text" placeholder="这个技能用来做什么、适合什么场景">
+      </div>
+      <div class="row two">
+        <div class="field grow">
+          <label for="skillNewVersion">版本</label>
+          <input id="skillNewVersion" type="text" value="1.0.0">
+        </div>
+        <div class="field grow">
+          <label for="skillNewTags">标签（逗号分隔）</label>
+          <input id="skillNewTags" type="text" placeholder="文生视频, wan2.1">
+        </div>
+      </div>
+      <div class="field">
+        <label for="skillNewBody">说明正文（SKILL.md 正文，可编辑）</label>
+        <textarea id="skillNewBody" data-i18n-skip rows="7"></textarea>
+      </div>
+      <label class="row check-row">
+        <input id="skillNewIncludeRecipe" type="checkbox" checked>
+        <span>把当前创作台参数（任务 / 模型 / config_json / LoRA / 提示词 / 参数）作为配方一起保存</span>
+      </label>
+      <div class="row wrap" style="margin-top:12px">
+        <button class="primary mini primary-mini" id="skillNewCreateBtn" type="button">创建技能</button>
+        <span class="hint" id="skillNewHint">技能保存在数据目录的 skills\ 下，可在技能库查看 / 导出 / 分享。</span>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 从素材库选择 -->
+  <dialog id="assetPickDialog" class="dialog dialog-wide">
+    <div class="dialog-head">
+      <h2 id="assetPickTitle">从素材库选择</h2>
+      <button class="mini dialog-close" data-close="assetPickDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <div class="hint" id="assetPickHint">按目标槽位过滤素材类型；多选后确认写入。</div>
+      <div class="asset-pick-body" id="assetPickBody"></div>
+      <div class="row wrap" style="margin-top:12px;align-items:center">
+        <span class="hint grow" id="assetPickSummary">已选 0 项</span>
+        <button class="primary mini primary-mini" id="assetPickConfirm" type="button">加入当前生成</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 保存提示词 -->
+  <dialog id="promptSaveDialog" class="dialog dialog-wide">
+    <div class="dialog-head">
+      <h2>保存提示词到资产中心</h2>
+      <button class="mini dialog-close" data-close="promptSaveDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <div class="field">
+        <label for="promptSaveTitle">标题</label>
+        <input id="promptSaveTitle" type="text" placeholder="例如：雪夜霓虹 · H3 文生音视频">
+      </div>
+      <div class="field">
+        <label for="promptSaveText">提示词内容（默认取当前创作台 prompt）</label>
+        <textarea id="promptSaveText" data-i18n-skip rows="6"></textarea>
+      </div>
+      <div class="row wrap" style="margin-top:12px">
+        <button class="primary mini primary-mini" id="promptSaveConfirm" type="button">保存到提示词库</button>
+        <span class="hint" id="promptSaveHint">同时记录当前任务类型与负向提示词；可在资产中心「提示词」筛选、填入与删除。</span>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 放大编辑提示词（双击创作台提示词输入框空白区域亦可打开） -->
+  <dialog id="promptExpandDialog" class="dialog dialog-prompt-expand">
+    <div class="dialog-head">
+      <h2>放大编辑提示词</h2>
+      <span class="hint mono" id="promptExpandMeta">0 字 · 0 行</span>
+      <button class="mini dialog-close" type="button" data-close="promptExpandDialog">关闭</button>
+    </div>
+    <div class="dialog-body prompt-expand-body">
+      <textarea id="promptExpandArea" rows="18" placeholder="在这里从容编写完整提示词…"></textarea>
+      <div class="row wrap prompt-expand-foot">
+        <span class="hint grow" id="promptExpandHint">保存后会写回创作台提示词输入框；按 Ctrl+Enter 保存，Esc 取消。</span>
+        <button class="mini" id="promptExpandCancel" type="button" data-close="promptExpandDialog">取消</button>
+        <button class="primary mini primary-mini" id="promptExpandApply" type="button">保存并返回</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 极简模式：任务队列抽屉（参考 Tela 的任务抽屉；完整队列页仍在工作台） -->
+  <dialog id="minQueueDialog" class="dialog min-dialog min-drawer">
+    <div class="dialog-head">
+      <h2>任务队列</h2>
+      <button class="mini dialog-close" data-close="minQueueDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <div class="row wrap min-dialog-tools">
+        <span class="hint grow" id="minQueueSummary">—</span>
+        <button class="mini" id="minQueueRefreshBtn" type="button">刷新</button>
+        <button class="mini" id="minQueueClearBtn" type="button">清理已结束</button>
+      </div>
+      <div class="min-q-list" id="minQueueList"></div>
+      <div class="list-empty" id="minQueueEmpty">暂无任务记录</div>
+      <div class="row wrap min-dialog-foot">
+        <button class="mini" id="minQueueFullBtn" type="button">打开完整队列（工作台）→</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 极简模式：技能配方轻量列表（完整技能库 / 新建 / 导入仍在工作台） -->
+  <dialog id="minSkillsDialog" class="dialog min-dialog">
+    <div class="dialog-head">
+      <h2>技能配方</h2>
+      <button class="mini dialog-close" data-close="minSkillsDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <p class="hint">套用配方会填好任务、模型、提示词与参数；新建、导入、导出与技能管理请到工作台「技能」页。</p>
+      <div class="min-skill-list" id="minSkillList"></div>
+      <div class="list-empty" id="minSkillEmpty">暂无带配方的技能</div>
+      <div class="row wrap min-dialog-foot">
+        <button class="mini" id="minSkillsFullBtn" type="button">打开技能库（工作台）→</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 新手引导 -->
+  <dialog id="helpDialog" class="dialog dialog-wide">
+    <div class="dialog-head">
+      <h2>新手引导</h2>
+      <button class="mini dialog-close" data-close="helpDialog" type="button">关闭</button>
+    </div>
+    <div class="dialog-body help-body">
+      <ol class="steps">
+        <li><b>选择界面模式</b>：左侧导轨底部偏好区可随时切换 <b>极简</b>（只保留 4 个常用任务：文生视频 / 图生视频 / 首尾帧 / 文生图；新手 / 专业两档；队列抽屉、技能配方与完整环境与设置）与 <b>工作台</b>（全部 14 个任务 + 7 页完整功能：上下文列 / 资产中心 / 批量队列 / 技能库 / 模型库 / 日志 / 设置；引擎安装并入环境与设置）。</li>
+        <li><b>准备 LightX2V 运行环境（两种方式）</b>：
+          <br>① 让本程序一键安装：打开「环境与设置」中的「引擎与运行环境」，选择引擎下载源（gh-proxy / Gitee / GitHub / 自定义）、PyTorch 计算目标与 PyPI 源（清华 / 阿里），点「下载引擎并补齐运行环境」—— 会在数据目录的 <code>runtime\</code> 下自动下载 LightX2V 源码、准备独立 venv、安装 PyTorch 与依赖，完成后自动填好「环境与设置」。
+          <br>② 使用你已有的环境：在「环境与设置」填写 LightX2V 项目目录、Python 解释器、模型根目录与输出目录，点「保存并重新检测」。
+        </li>
+        <li><b>在「模型库」获取模型</b>：下载源可选 HuggingFace / <b>hf-mirror 国内镜像</b> / <b>ModelScope</b>；复制 / 执行命令或点「开始下载」，完成后「重新扫描」。<br>MiniMax-H3 需下载 <code>MiniMax-H3</code> 基础模型与 <code>Minimax-h3-Turbo</code> 加速 LoRA（体积很大，预留 ≥150 GB；ModelScope 上基础模型仓库为 <code>MiniMax/MiniMax-H3</code>）。</li>
+        <li><b>在「创作台」选择任务</b>：极简模式从左侧任务导航选择 4 个常用单次任务（T2V / I2V / FLF2V / T2I）；工作台可使用全部 11 个任务（含 S2V / I2I 与 MiniMax-H3 音视频任务 T2AV / I2AV / L2AV / FL2AV / REF2AV）。模型实现、config_json 会自动建议；填写提示词与参数，需要 LoRA 时在「LoRA 加速与风格」里添加（或从模型目录快速选择），工作台检查命令预览后点「开始生成」或「加入队列」。</li>
+        <li><b>资产中心与素材库</b>：「资产中心」集中管理<b>作品</b>（输出目录扫描 + 侧车参数，可收藏 / 载入参数 / 预览 / 打开 / 删除）、<b>参考素材</b>（角色 / 场景 / 道具，图片 / 视频 / 音频）、<b>提示词</b>（保存与临时记录）、<b>模型与配方</b>（模型 / LoRA / 技能）。创作页的输入图片、尾帧、音频与 ref2av 参考列表都可点「素材库」直接选取。</li>
+        <li><b>用「技能」复用成熟配方</b>：「技能」页内置示例（Wan 文生视频、MiniMax-H3 文生 / 参考生音视频、MiniMax-H3 Singularity V3 参考生音视频、Qwen-Image 海报），点「套用到创作台」一键填好全部参数；工作台上下文列「快捷配方」也可一键套用。</li>
+      </ol>
+      <p class="hint">提示：新版 CLI 会把界面上的分辨率 / 帧数通过 <code>--size / --num_frames</code> 传给推理进程（MiniMax-H3 还会带上 <code>--model-variant fl2av / ref2av</code>）；经典 CLI（旧版 infer.py）则由 GUI 生成配置覆盖副本实现参数覆盖；LoRA 统一写入覆盖副本的 <code>lora_configs</code>，不会修改原始 config_json。</p>
+      <p class="hint">快捷操作：提示词框内 <code>Ctrl + Enter</code> 提交；工作台支持「从素材库选择」、批量队列与快捷配方；极简模式专注 4 个常用任务的单次出片，新手档隐藏进阶参数，专业档展开全部参数。</p>
+    </div>
+  </dialog>
+
+  <!-- 应用自建确认框（先确认后执行；danger 默认焦点「取消」；Esc/遮罩取消；z-index 10000） -->
+  <dialog id="confirmDialog" class="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+    <div class="confirm-body">
+      <h2 id="confirmTitle">确认操作</h2>
+      <p id="confirmBody"></p>
+    </div>
+    <div class="confirm-actions">
+      <button type="button" class="mini confirm-cancel" id="confirmCancelBtn">取消</button>
+      <button type="button" class="danger confirm-ok" id="confirmOkBtn">确认</button>
+    </div>
+  </dialog>
+
+  <!-- 关闭确认（标题栏 X / Alt+F4 / CloseRequested / 托盘退出统一入口） -->
+  <dialog id="closeConfirmDialog" class="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="closeConfirmTitle" aria-describedby="closeConfirmBody">
+    <div class="confirm-body">
+      <h2 id="closeConfirmTitle">关闭 LightX2V Studio</h2>
+      <p id="closeConfirmBody">关闭后将中断正在运行和排队中的任务。<br>选择「最小化到托盘」可让任务在后台继续运行。</p>
+    </div>
+    <div class="confirm-actions cf-actions">
+      <button type="button" class="mini confirm-cancel" id="closeCancelBtn">取消</button>
+      <button type="button" class="primary mini primary-mini" id="closeTrayBtn">最小化到托盘</button>
+      <button type="button" class="danger confirm-ok" id="closeQuitBtn">退出并关闭</button>
+    </div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

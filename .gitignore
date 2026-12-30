@@ -1,0 +1,17 @@
+# Rust / Tauri build outputs
+/src-tauri/target/
+/src-tauri/gen/
+
+# Runtime state next to the portable executable
+/dist/LightX2V Studio.conf
+/dist/LightX2V Studio.conf.bak
+/dist/logs/
+/dist/skills/
+/dist/outputs/
+/dist/runtime/
+
+# System / editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,141 @@
+# LightX2V Studio
+
+LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作台，使用 **Rust + Tauri 2** 构建，界面由纯静态前端组成，单文件即可运行。
+
+它既可以调用你本机已有的 LightX2V 环境，也可以在应用内一键下载引擎、创建独立 Python 虚拟环境并安装 PyTorch 与 LightX2V 依赖，所有内容都保存在应用自己的数据目录，不会修改系统 Python。
+
+> 当前版本：**2.7.1**（Windows x64）
+
+![极简模式 · 新手档](screenshots/01-minimal-beginner-light.png)
+
+## 功能特性
+
+- **双界面模式**：极简模式面向少量、快速出片；工作台模式提供完整参数、任务队列、资产与引擎管理。
+- **丰富的生成任务**：支持 T2V、I2V、FLF2V、S2V、T2I、I2I 等基础任务，以及 MiniMax-H3 音视频、参考生成、视频超分等进阶任务。
+- **模型库**：内置 28 个推荐模型，标注下载体积与建议预留空间；支持 Hugging Face、hf-mirror、ModelScope 多个下载源，下载任务支持暂停、继续和退出后恢复。
+- **独立运行环境**：应用内完成引擎下载、虚拟环境创建、PyTorch 与 LightX2V 依赖安装；支持 NVIDIA CUDA、Intel XPU、ROCm、CPU 等后端配置。
+- **内置精简 Python**：内嵌经过裁剪的 CPython 3.12.16 Windows x64 运行时（约 9.5 MB 压缩包），首次运行时自动解压到 `runtime\python`，无需单独下载完整 Python。
+- **LoRA 与快捷配方**：支持多个 LoRA、强度与 alpha 配置，可将常用参数保存为快捷配方或提示词。
+- **资产中心**：统一管理生成作品、参考素材、提示词与模型配方，支持批量选择、删除与清空。
+- **技能库**：内置 5 个示例技能，支持从 ZIP 压缩包、GitHub 仓库、raw `SKILL.md` 或 `.skill.json` 链接安装。
+- **任务队列与日志**：队列调度、停止 / 重试 / 删除、命令预览、运行日志与作品侧车元数据。
+- **原生桌面体验**：系统托盘、单实例、关闭确认、Windows 原生任务栏进度、浅色 / 深色 / 跟随系统主题。
+- **多语言**：简体中文、English、繁體中文（外挂语言包位于 `dist\locales`）。
+
+## 界面截图
+
+| 工作台 · 深色 | 模型库 · 体积 / 预留与续传 |
+| --- | --- |
+| ![工作台 · 深色](screenshots/24-workbench-tabs-dark.png) | ![模型库 · 体积与续传](screenshots/31-models-size-resume.png) |
+
+| 环境与设置 · 引擎 | 环境与设置 · 内置 Python |
+| --- | --- |
+| ![环境与设置 · 引擎](screenshots/30-settings-engine-light.png) | ![环境与设置 · 内置 Python](screenshots/32-settings-embedded-python.png) |
+
+## 运行要求
+
+- Windows 10 1809+ 或 Windows 11（x64）
+- Microsoft Edge WebView2 Runtime（Windows 11 自带）
+- 运行时不需要安装 Node.js 或 Python
+- 真实模型推理需要支持的显卡、驱动以及足够的磁盘空间；模型权重不随应用分发
+
+## 下载与运行
+
+仓库的 `dist` 目录包含已构建好的 Windows 产物：
+
+```text
+dist/
+├── LightX2V Studio.exe       # 主程序
+└── locales/
+    ├── en.json.br            # 英文语言包
+    └── zh-TW.json.br         # 繁体中文语言包
+```
+
+双击 `dist\LightX2V Studio.exe` 即可运行。首次运行时应用会在自身目录创建配置、日志、输出与技能目录，便携模式下配置保存在同目录的 `LightX2V Studio.conf`（TOML）；若当前目录不可写，则回退到 `%APPDATA%\LightX2V Studio`。
+
+`dist\LightX2V Studio.exe` 的 SHA-256：
+
+```text
+CF487D6C4EA20D7519321EC0CD7B824717E34EDE7EB58BA026F0E4EA1526D18B
+```
+
+## 从源码构建
+
+### 环境准备
+
+- Rust stable（≥ 1.77.2）
+- MSVC Build Tools 与 Windows SDK
+- WebView2 SDK（通常随 Windows SDK / Visual Studio 安装）
+- Node.js 18+（可选，仅用于重新生成 Brotli 语言包）
+
+### 构建步骤
+
+```powershell
+git clone https://github.com/MagicCheshireMeow/LightX2V-Studio.git
+cd LightX2V-Studio
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+`build.ps1` 会执行 `cargo test --lib` 与 `cargo build --release --features custom-protocol`，并将生成的 exe 复制到 `dist\LightX2V Studio.exe`。如果本机安装了 Node.js，还会重新压缩 `dist\locales\*.json.br`。
+
+跳过测试：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -SkipTests
+```
+
+也可以直接调用 Cargo：
+
+```powershell
+cd src-tauri
+cargo test --lib
+cargo build --release --features custom-protocol
+```
+
+## 项目结构
+
+```text
+.
+├── frontend/                   # 静态界面（HTML / CSS / JS / 语言包 / 图标）
+├── src-tauri/                  # Rust 后端与 Tauri 配置
+│   ├── src/                    # 配置、引擎安装、队列、技能、资产等模块
+│   ├── resources/              # 精简 Python 运行时归档与清单
+│   ├── scripts/                # Python 运行时裁剪、Singularity 预处理脚本
+│   ├── icons/                  # 应用图标
+│   ├── capabilities/           # Tauri 权限配置
+│   ├── Cargo.toml
+│   ├── Cargo.lock
+│   └── tauri.conf.json
+├── dist/                       # Windows 构建产物与语言包
+├── screenshots/                # README 展示截图
+├── tools/                      # 语言包压缩辅助脚本
+├── build.ps1                   # 一键构建脚本
+└── README.md
+```
+
+## 配置与数据目录
+
+应用优先使用便携模式，数据放在 exe 同目录：
+
+| 路径 | 说明 |
+| --- | --- |
+| `LightX2V Studio.conf` | 应用配置（TOML） |
+| `logs/` | 运行日志 |
+| `outputs/` | 默认生成输出 |
+| `skills/` | 技能文件 |
+| `runtime/` | 独立运行环境、内置 Python 与下载缓存 |
+
+如果 exe 所在目录不可写，应用会改用 `%APPDATA%\LightX2V Studio`。
+
+## 注意事项与限制
+
+- 内嵌的 Python 仅包含 CPython 3.12.16 解释器与标准库，不包含 PyTorch 或 LightX2V 第三方依赖；这些依赖在安装引擎时按所选后端安装到独立虚拟环境。
+- 内置 Python 解压使用 Windows 自带的 `tar.exe`（需支持 `.xz`，Windows 10 1803+ 与 Windows 11 自带）。
+- 模型权重、引擎源码与依赖包均不随仓库分发，需要联网下载或手动指定本地路径。
+- 本仓库当前主要面向 Windows；macOS / Linux 未做运行验证。
+- 生成的模型内容和第三方模型行为由对应上游项目及其许可协议约束。
+
+## 相关项目
+
+- [LightX2V](https://github.com/ModelTC/LightX2V) —— 上游推理引擎
+- [Tauri 2](https://tauri.app/) —— 桌面应用框架
