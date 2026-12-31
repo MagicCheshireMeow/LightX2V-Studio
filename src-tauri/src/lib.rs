@@ -4,6 +4,7 @@ mod config;
 mod constants;
 mod downloads;
 mod engine;
+mod hardware;
 mod installer;
 mod locale;
 mod log;
@@ -589,6 +590,12 @@ async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// 2.9.0 硬件监控：左侧导航栏硬件卡片每 3 秒轮询一次（GPU / VRAM / CPU / RAM）。
+#[tauri::command(rename = "hwSnapshot")]
+async fn hw_snapshot(device: Option<u32>) -> hardware::HwSnapshot {
+    hardware::snapshot(device).await
+}
+
 #[tauri::command(rename = "winMinimize")]
 fn win_minimize(window: WebviewWindow) -> Result<(), String> {
     window.minimize().map_err(|e| e.to_string())
@@ -851,6 +858,7 @@ pub fn run() {
             open_url,
             check_update,
             install_update,
+            hw_snapshot,
             win_minimize,
             win_toggle_maximize,
             win_close,

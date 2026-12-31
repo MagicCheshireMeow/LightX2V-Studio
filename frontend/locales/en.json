@@ -980,9 +980,6 @@
  "打赏支持": "Support",
  "收款码": "Payment QR code",
  "使用支付宝或微信扫码打赏以支持该项目的持续迭代改进~": "Scan with Alipay or WeChat to tip and support the project's ongoing iteration and improvement~",
- "反馈和建议请发邮件：": "Feedback and suggestions: email",
- "联系方式 / 打赏二维码": "Contact / donation QR",
- "发送邮件": "Send email",
  "音频驱动 · REFA2V": "Audio-driven · REFA2V",
  "参考语音 · REFA2AV": "Voice-reference · REFA2AV",
  "超分 · SR": "Super-resolution · SR",
@@ -1155,5 +1152,12 @@
  "正在校验更新…": "Verifying update…",
  "正在准备重启…": "Preparing to restart…",
  "更新已下载，即将重启应用完成安装…": "Update downloaded. Restarting the app to finish installing…",
- "更新安装失败：{a}": "Update failed: {a}"
+ "更新安装失败：{a}": "Update failed: {a}",
+ "硬件监控": "Hardware Monitor",
+ "折叠硬件监控": "Collapse hardware monitor",
+ "展开硬件监控": "Expand hardware monitor",
+ "反馈和建议：": "Feedback & suggestions:",
+ "打开 GitHub 仓库（反馈与建议）": "Open GitHub repository (feedback & suggestions)",
+ "打开 CNB 仓库（反馈与建议）": "Open CNB repository (feedback & suggestions)",
+ "反馈与仓库 / 打赏二维码": "Feedback & repos / donation QR"
 }

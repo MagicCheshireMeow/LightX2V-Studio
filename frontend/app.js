@@ -104,7 +104,7 @@
   }
 
   // ---------------------------- 首帧前状态镜像（UX-SYS-01） ----------------------------
-  const LS_KEYS = { theme: "lx.ui.theme", shell: "lx.ui.shellMode", lang: "lx.ui.lang", rail: "lx.ui.railCollapsed", minLevel: "lx.ui.minLevel" };
+  const LS_KEYS = { theme: "lx.ui.theme", shell: "lx.ui.shellMode", lang: "lx.ui.lang", rail: "lx.ui.railCollapsed", minLevel: "lx.ui.minLevel", hwDock: "lx.ui.hwDockCollapsed" };
   function lsSet(key, value) {
     try { localStorage.setItem(key, String(value)); } catch (e) { /* 本地存储不可用时忽略 */ }
   }
@@ -3379,8 +3379,158 @@
       if (!o.silent) lsSet(LS_KEYS.rail, c ? "1" : "0");
     }
     if (!o.silent) scheduleSave();
+    syncHwDockToggleState();
   }
   function toggleRail() { applyRail(!railCollapsed()); }
+
+  // ---------- 2.9.0 左侧导航栏硬件监控（GPU / VRAM / CPU / RAM，参考 Tela-H3-Studio） ----------
+  let HW_BUSY = false;
+  let HW_TIMER = null;
+  let HW_SNAP = null;
+
+  function hwClampPct(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(100, n));
+  }
+  function hwBarLevel(pct) {
+    return pct >= 90 ? "hot" : (pct >= 75 ? "warn" : "");
+  }
+  function setHwBar(id, pct) {
+    const el = $(id);
+    if (!el) return;
+    const p = hwClampPct(pct);
+    el.style.width = p.toFixed(1) + "%";
+    const lvl = hwBarLevel(p);
+    if (lvl) el.dataset.lvl = lvl; else delete el.dataset.lvl;
+  }
+  function setHwText(id, text) {
+    const el = $(id);
+    if (el) el.textContent = text;
+  }
+  function hwDockCollapsed() {
+    const dock = $("hwDock");
+    return !!(dock && dock.classList.contains("collapsed"));
+  }
+  function syncHwDockToggleState() {
+    const dock = $("hwDock");
+    const btn = $("hwDockToggle");
+    if (!dock || !btn) return;
+    const expanded = !hwDockCollapsed() && !railCollapsed();
+    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+    btn.title = expanded ? "折叠硬件监控" : "展开硬件监控";
+    btn.setAttribute("aria-label", expanded ? "折叠硬件监控" : "展开硬件监控");
+  }
+  function setHwDockCollapsed(collapsed, persist) {
+    const dock = $("hwDock");
+    if (!dock) return;
+    dock.classList.toggle("collapsed", !!collapsed);
+    if (persist) lsSet(LS_KEYS.hwDock, collapsed ? "1" : "0");
+    syncHwDockToggleState();
+  }
+  function toggleHwDock() {
+    const dock = $("hwDock");
+    if (!dock) return;
+    // 与 Tela 一致：导轨折叠时点击硬件卡片先展开导轨并展开硬件面板
+    if (railCollapsed()) {
+      applyRail(false);
+      setHwDockCollapsed(false, true);
+      return;
+    }
+    setHwDockCollapsed(!dock.classList.contains("collapsed"), true);
+  }
+  function initHwDock() {
+    const saved = lsGet(LS_KEYS.hwDock);
+    const collapsed = saved !== null ? saved === "1" : (window.innerWidth > 0 && window.innerWidth < 1200);
+    setHwDockCollapsed(collapsed, false);
+  }
+  function hwGpuDevice() {
+    const env = (CONFIG && CONFIG.env) || {};
+    const backend = String(env.deviceBackend || "auto").trim().toLowerCase();
+    // 仅 NVIDIA CUDA / 自动检测后端查询 nvidia-smi；显式 XPU / ROCm / CPU 后端跳过 GPU 查询
+    if (backend && backend !== "auto" && backend !== "cuda") return null;
+    const raw = env.cudaDevices == null ? "0" : String(env.cudaDevices);
+    const m = raw.match(/\d+/);
+    if (!m) return 0;
+    const n = parseInt(m[0], 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+  function renderHwSnapshot(d) {
+    HW_SNAP = d || null;
+    const g = (d && d.gpu) ? d.gpu : null;
+    const gpuOk = !!(g && g.ok);
+    const utilRaw = gpuOk && g.util != null ? Number(g.util) : NaN;
+    const gpuPct = Number.isFinite(utilRaw) ? hwClampPct(utilRaw) : null;
+    let gpuText = "N/A";
+    if (gpuOk) {
+      const parts = [];
+      if (gpuPct != null) parts.push(Math.round(gpuPct) + "%");
+      const temp = g.temp != null ? Number(g.temp) : NaN;
+      if (Number.isFinite(temp)) parts.push(Math.round(temp) + "°C");
+      const power = g.power != null ? Number(g.power) : NaN;
+      if (Number.isFinite(power)) parts.push(Math.round(power) + "W");
+      if (parts.length) gpuText = parts.join(" · ");
+    }
+    setHwText("hwGpu", gpuText);
+    setHwBar("hwGpuBar", gpuPct == null ? 0 : gpuPct);
+
+    let vramPct = null;
+    let vramText = "--";
+    if (gpuOk) {
+      const used = g.memUsedGb != null ? Number(g.memUsedGb) : NaN;
+      const total = g.memTotalGb != null ? Number(g.memTotalGb) : NaN;
+      if (Number.isFinite(used) && Number.isFinite(total) && total > 0) {
+        vramPct = hwClampPct(used * 100 / total);
+        vramText = used.toFixed(1) + "/" + total.toFixed(1) + "G";
+      }
+    }
+    setHwText("hwVram", vramText);
+    setHwBar("hwVramBar", vramPct == null ? 0 : vramPct);
+
+    const cpuRaw = (d && d.cpu && d.cpu.pct != null) ? Number(d.cpu.pct) : NaN;
+    const cpuPct = Number.isFinite(cpuRaw) ? hwClampPct(cpuRaw) : null;
+    setHwText("hwCpu", cpuPct == null ? "--" : Math.round(cpuPct) + "%");
+    setHwBar("hwCpuBar", cpuPct == null ? 0 : cpuPct);
+
+    let ramPct = null;
+    let ramText = "--";
+    if (d && d.ram) {
+      const used = d.ram.usedGb != null ? Number(d.ram.usedGb) : NaN;
+      const total = d.ram.totalGb != null ? Number(d.ram.totalGb) : NaN;
+      if (Number.isFinite(used) && Number.isFinite(total) && total > 0) {
+        ramPct = hwClampPct(used * 100 / total);
+        ramText = used.toFixed(1) + "/" + total.toFixed(1) + "G";
+      }
+    }
+    setHwText("hwRam", ramText);
+    setHwBar("hwRamBar", ramPct == null ? 0 : ramPct);
+
+    setHwText("hwDockMini", gpuPct == null ? "--" : Math.round(gpuPct) + "%");
+
+    const dot = $("hwDockDot");
+    if (dot) {
+      dot.classList.remove("is-warn", "is-err");
+      if (!d || d.ok === false) dot.classList.add("is-err");
+      else if ((vramPct != null && vramPct >= 85) || (gpuPct != null && gpuPct >= 90)) dot.classList.add("is-warn");
+    }
+  }
+  async function refreshHw() {
+    if (HW_BUSY || document.hidden) return;
+    HW_BUSY = true;
+    try {
+      const snap = await invoke("hwSnapshot", { device: hwGpuDevice() });
+      renderHwSnapshot(snap);
+    } catch (e) {
+      if (!HW_SNAP) renderHwSnapshot(null);
+    } finally {
+      HW_BUSY = false;
+    }
+  }
+  function startHwWatch() {
+    if (HW_TIMER) clearInterval(HW_TIMER);
+    refreshHw();
+    HW_TIMER = setInterval(refreshHw, 3000);
+  }
 
   // ---------- 语言：动态扫描外挂语言包（.json.br 优先，.json 回落） ----------
   let LANG_CODES = [{ code: "zh-CN", name: "简体中文" }];
@@ -4772,8 +4922,10 @@
     $("aboutInstallUpdateBtn").addEventListener("click", installUpdate);
     $("settingsInstallUpdateBtn").addEventListener("click", installUpdate);
 
-    // 左侧导轨：折叠 / 语言向上菜单
+    // 左侧导轨：折叠 / 硬件监控折叠 / 语言向上菜单
     $("railToggleBtn").addEventListener("click", toggleRail);
+    $("hwDockToggle").addEventListener("click", toggleHwDock);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshHw(); });
     $("langBtn").addEventListener("click", () => {
       const menu = $("langMenu");
       if (menu && !menu.hidden) closeLangMenu(true);
@@ -5953,6 +6105,7 @@
     const savedRail = lsGet(LS_KEYS.rail);
     const railInit = savedRail !== null ? savedRail === "1" : (!!CONFIG.ui.railCollapsed || window.innerWidth <= 900);
     applyRail(railInit, { silent: true });
+    initHwDock();
     if (!CONFIG.generate.outputDir) CONFIG.generate.outputDir = CONFIG.env.outputDir || INFO.outputsDir;
     applyFormToUI(CONFIG.generate);
     syncSettingsInputs();
@@ -5967,6 +6120,7 @@
     $("bootStatus").hidden = true;
     applyTopbarHeight();
     bindEvents();
+    startHwWatch();
     try { isMaximized = await invoke("winIsMaximized"); updateMaxButton(); } catch (e) {}
 
     currentPage = normalizePage(CONFIG.ui.page || "generate");

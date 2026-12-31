@@ -35,7 +35,7 @@
       </span>
       <b class="tb-name" data-i18n-skip>LightX2V Studio</b>
     </div>
-    <button id="tbAppVersion" class="tb-version" type="button" title="关于 LightX2V Studio">2.8.2</button>
+    <button id="tbAppVersion" class="tb-version" type="button" title="关于 LightX2V Studio">2.9.0</button>
     <div class="tb-drag" data-tauri-drag-region></div>
     <div class="tb-ctl" role="group" aria-label="窗口控制">
       <button id="winMinBtn" class="tb-btn" type="button" title="最小化" aria-label="最小化">
@@ -146,6 +146,35 @@
           </button>
         </nav>
       </div>
+      <!-- 2.9.0 左侧导航栏硬件监控（参考 Tela-H3-Studio device-monitor：GPU / VRAM / CPU / RAM 实时读数，可折叠并保留状态） -->
+      <section class="hw-dock" id="hwDock" aria-label="硬件监控">
+        <button type="button" class="hw-dock-toggle" id="hwDockToggle" title="折叠硬件监控" aria-expanded="true">
+          <span class="hw-dot" id="hwDockDot"></span>
+          <span class="hw-dock-label">硬件监控</span>
+          <span class="hw-dock-mini mono" id="hwDockMini" data-i18n-skip>--</span>
+          <svg class="hw-dock-arrow" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div class="hw-dock-panel">
+          <div class="hw-dock-list">
+            <div class="hw-meter">
+              <div class="hw-k-row"><span class="hw-k">GPU</span><span class="hw-val mono" id="hwGpu" data-i18n-skip>--</span></div>
+              <div class="hw-track"><div class="hw-fill hw-fill-gpu" id="hwGpuBar"></div></div>
+            </div>
+            <div class="hw-meter">
+              <div class="hw-k-row"><span class="hw-k">VRAM</span><span class="hw-val mono" id="hwVram" data-i18n-skip>--</span></div>
+              <div class="hw-track"><div class="hw-fill hw-fill-vram" id="hwVramBar"></div></div>
+            </div>
+            <div class="hw-meter">
+              <div class="hw-k-row"><span class="hw-k">CPU</span><span class="hw-val mono" id="hwCpu" data-i18n-skip>--</span></div>
+              <div class="hw-track"><div class="hw-fill hw-fill-cpu" id="hwCpuBar"></div></div>
+            </div>
+            <div class="hw-meter">
+              <div class="hw-k-row"><span class="hw-k">RAM</span><span class="hw-val mono" id="hwRam" data-i18n-skip>--</span></div>
+              <div class="hw-track"><div class="hw-fill hw-fill-ram" id="hwRamBar"></div></div>
+            </div>
+          </div>
+        </div>
+      </section>
       <div class="rail-pref" aria-label="偏好">
         <div class="pref-row pref-tools">
           <button id="helpBtn" class="rail-tool" type="button" title="新手引导" aria-label="新手引导">
@@ -351,7 +380,7 @@
           <button type="button" class="ctx-item" data-ctx-scroll="#engineStepsCard"><b>安装进度</b><span class="cs">5 步幂等安装 · 安装日志</span></button>
           <button type="button" class="ctx-item" data-ctx-scroll="#settingsReportCard"><b>环境检测</b><span class="cs">检测报告与重新检测</span></button>
           <button type="button" class="ctx-item" data-ctx-scroll="#settingsAboutCard"><b>数据与关于</b><span class="cs">数据目录 / 配置文件 / 版本</span></button>
-          <button type="button" class="ctx-item" data-ctx-scroll="#settingsSupportCard"><b>支持与打赏</b><span class="cs">联系方式 / 打赏二维码</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#settingsSupportCard"><b>支持与打赏</b><span class="cs">反馈与仓库 / 打赏二维码</span></button>
         </div>
         <p class="ctx-note">设置改动后请点页面右上角「保存并重新检测」生效。</p>
       </div>
@@ -1214,7 +1243,7 @@
               </div>
               <div class="update-box" id="settingsUpdateBox">
                 <div class="update-head">
-                  <div class="update-title"><span>软件更新</span><span class="update-current"><span>当前版本</span> <span id="settingsUpdateCurrent" data-i18n-skip>2.8.2</span></span></div>
+                  <div class="update-title"><span>软件更新</span><span class="update-current"><span>当前版本</span> <span id="settingsUpdateCurrent" data-i18n-skip>2.9.0</span></span></div>
                   <div class="row wrap">
                     <button class="mini" id="settingsCheckUpdateBtn" type="button">检查更新</button>
                     <button class="mini primary" id="settingsInstallUpdateBtn" type="button" hidden>下载并更新</button>
@@ -1374,9 +1403,18 @@
 
           <section class="card" id="settingsSupportCard">
             <h2>支持与打赏</h2>
-            <div class="support-contact-row">
-              <span>反馈和建议请发邮件：</span>
-              <button type="button" class="about-mail" data-url="mailto:i@codev5.net" title="发送邮件"><span data-i18n-skip>i@codev5.net</span></button>
+            <div class="about-contact support-contact-row">
+              <span class="about-contact-label">反馈和建议：</span>
+              <div class="about-link-list">
+                <div class="about-link-row">
+                  <span class="about-link-tag">GitHub</span>
+                  <button type="button" class="about-link" data-url="https://github.com/MagicCheshireMeow/LightX2V-Studio" title="打开 GitHub 仓库（反馈与建议）"><span data-i18n-skip>https://github.com/MagicCheshireMeow/LightX2V-Studio</span></button>
+                </div>
+                <div class="about-link-row">
+                  <span class="about-link-tag">CNB</span>
+                  <button type="button" class="about-link" data-url="https://cnb.cool/MagicCheshireMeow/LightX2V-Studio" title="打开 CNB 仓库（反馈与建议）"><span data-i18n-skip>https://cnb.cool/MagicCheshireMeow/LightX2V-Studio</span></button>
+                </div>
+              </div>
             </div>
             <div class="pay-support-card" id="settingsSupportBlock">
               <div class="pay-qr-frame">
@@ -1412,7 +1450,7 @@
           <div class="kv" id="aboutInfo"></div>
           <div class="update-box" id="aboutUpdateBox">
             <div class="update-head">
-              <div class="update-title"><span>软件更新</span><span class="update-current"><span>当前版本</span> <span id="aboutUpdateCurrent" data-i18n-skip>2.8.2</span></span></div>
+              <div class="update-title"><span>软件更新</span><span class="update-current"><span>当前版本</span> <span id="aboutUpdateCurrent" data-i18n-skip>2.9.0</span></span></div>
               <div class="row wrap">
                 <button class="mini" id="aboutCheckUpdateBtn" type="button">检查更新</button>
                 <button class="mini primary" id="aboutInstallUpdateBtn" type="button" hidden>下载并更新</button>
@@ -1428,8 +1466,17 @@
             <button class="mini" data-url="https://modelscope.cn/organization/lightx2v" type="button">ModelScope</button>
           </div>
           <div class="about-contact">
-            <span>反馈和建议请发邮件：</span>
-            <button type="button" class="about-mail" data-url="mailto:i@codev5.net" title="发送邮件"><span data-i18n-skip>i@codev5.net</span></button>
+            <span class="about-contact-label">反馈和建议：</span>
+            <div class="about-link-list">
+              <div class="about-link-row">
+                <span class="about-link-tag">GitHub</span>
+                <button type="button" class="about-link" data-url="https://github.com/MagicCheshireMeow/LightX2V-Studio" title="打开 GitHub 仓库（反馈与建议）"><span data-i18n-skip>https://github.com/MagicCheshireMeow/LightX2V-Studio</span></button>
+              </div>
+              <div class="about-link-row">
+                <span class="about-link-tag">CNB</span>
+                <button type="button" class="about-link" data-url="https://cnb.cool/MagicCheshireMeow/LightX2V-Studio" title="打开 CNB 仓库（反馈与建议）"><span data-i18n-skip>https://cnb.cool/MagicCheshireMeow/LightX2V-Studio</span></button>
+              </div>
+            </div>
           </div>
         </div>
         <img id="aboutLogo" class="about-logo" src="assets/logo.svg" width="104" height="104" alt="" draggable="false">

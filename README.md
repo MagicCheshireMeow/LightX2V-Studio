@@ -4,7 +4,7 @@
   <img src="frontend/assets/logo.png" width="112" alt="LightX2V Studio logo" />
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.8.2-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
+[![Release](https://img.shields.io/badge/Release-v2.9.0-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-10B981)](#下载与运行)
 [![Engine](https://img.shields.io/badge/Engine-ModelTC%2FLightX2V-111827)](https://github.com/ModelTC/LightX2V)
 
@@ -12,7 +12,7 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 它既可以调用你本机已有的 LightX2V 环境，也可以在应用内一键下载引擎、创建独立 Python 虚拟环境并安装 PyTorch 与 LightX2V 依赖，所有内容都保存在应用自己的数据目录，不会修改系统 Python。
 
-> 当前版本：**2.8.2**（Windows x64）
+> 当前版本：**2.9.0**（Windows x64）
 
 ![极简模式 · 新手档](screenshots/01-minimal-beginner-light.png)
 
@@ -28,7 +28,9 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 - **技能库**：内置 5 个示例技能，支持从 ZIP 压缩包、GitHub 仓库、raw `SKILL.md` 或 `.skill.json` 链接安装。
 - **任务队列与日志**：队列调度、停止 / 重试 / 删除、命令预览、运行日志与作品侧车元数据。
 - **原生桌面体验**：系统托盘、单实例、关闭确认、Windows 原生任务栏进度、浅色 / 深色 / 跟随系统主题。
+- **左侧硬件监控**：侧栏内置可折叠的 GPU / VRAM / CPU / RAM 实时读数（约 3 秒刷新，页面不可见时暂停）；GPU 利用率、温度、功耗来自 `nvidia-smi`，折叠状态会自动记住，侧栏收起时只保留迷你 GPU 读数。
 - **多语言**：简体中文、English、繁體中文（外挂语言包由 Releases 提供，放在 `locales\` 目录）。
+- **反馈与建议**：设置页「支持与打赏」与「关于」弹窗直接提供项目 [GitHub](https://github.com/MagicCheshireMeow/LightX2V-Studio) 与 [CNB](https://cnb.cool/MagicCheshireMeow/LightX2V-Studio) 仓库链接，点击即可打开反馈。
 - **软件自动更新**：在设置页的「数据与关于」或「关于」弹窗中点击「检查更新」即可从 GitHub Releases（默认更新源）获取最新版本、更新说明与安装按钮；GitHub 连接不上、不可用或下载失败时自动改用 CNB Releases 备用源。确认后下载并校验 `SHA256SUMS.txt`，自动退出、替换当前 exe 并重启，本地 exe 文件名保持不变。
 
 ## 界面截图
@@ -40,6 +42,14 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 | 环境与设置 · 引擎 | 环境与设置 · 精简 Python 按需运行时 |
 | --- | --- |
 | ![环境与设置 · 引擎](screenshots/30-settings-engine-light.png) | ![环境与设置 · 精简 Python](screenshots/32-settings-embedded-python.png) |
+
+| 左侧硬件监控（展开） | 左侧硬件监控（折叠） |
+| --- | --- |
+| ![左侧硬件监控展开](screenshots/09-workbench-generate-light.png) | ![左侧硬件监控折叠](screenshots/33-workbench-hw-dock-collapsed.png) |
+
+| 关于 · GitHub / CNB 反馈链接 | 支持与打赏 · 反馈与打赏 |
+| --- | --- |
+| ![关于 · GitHub / CNB 反馈](screenshots/16-about-dialog-light.png) | ![支持与打赏](screenshots/15-settings-support-light.png) |
 
 ## 运行要求
 
@@ -54,9 +64,9 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 | Release 资产 | 大小 | 说明 |
 | --- | --- | --- |
-| `LightX2V.Studio.exe` | 5,308,416 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
-| `en.json.br` | 30,627 B | English 语言包 |
-| `zh-TW.json.br` | 26,232 B | 繁體中文语言包 |
+| `LightX2V.Studio.exe` | 5,326,336 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
+| `en.json.br` | 30,677 B | English 语言包 |
+| `zh-TW.json.br` | 26,279 B | 繁體中文语言包 |
 | `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（安装引擎时按需下载，已核实裁剪清单） |
 | `python312-runtime.json` | 1,631 B | 运行时归档构建清单 |
 | `SHA256SUMS.txt` | — | 所有资产的 SHA-256 校验值 |
@@ -85,7 +95,7 @@ LightX2V Studio/
 `LightX2V.Studio.exe` 的 SHA-256：
 
 ```text
-E550B55F12FD83363F03DF5D83A4E75409F171B18505D29FBBDB0CC8458C7792
+58CA2AA6BA28C549BB586F315D1A6D7E59B812C1A2D9A1011FD192FF935A848B
 ```
 
 ## 软件内自动更新
