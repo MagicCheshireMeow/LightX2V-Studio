@@ -234,6 +234,24 @@
     ref2av: "参考音视频", refa2v: "音频驱动视频", refa2av: "参考语音生视频", sr: "超分辨率",
     ltx2_s2v: "音频生音视频", v2av: "视频重绘", rs2v: "参考图生视频", animate: "角色动画", vace: "VACE 编辑", v2v: "视频转视频"
   };
+  // 2.9.1：创作台页头按任务类型显示专属介绍（工作台 / 极简均通过 syncTaskTab 更新）
+  const TASK_INTRO = {
+    t2v: "文生视频（T2V）：只需写一段画面提示词，由 Wan2.1 / Wan2.2 等模型从零生成视频。适合创意镜头、空镜与概念短片，可搭配蒸馏 LoRA 减少推理步数。",
+    i2v: "图生视频（I2V）：以首帧图片为起点，用提示词描述动作与运镜，让静态画面动起来。适合把插画、分镜或照片转成动态镜头。",
+    flf2v: "首尾帧（FLF2V）：同时给出首帧与尾帧图片，由模型补全中间的过渡动作与运镜。适合精确控制起止画面，生成连贯的转场镜头。",
+    s2v: "音频生视频（S2V）：上传一段人声或音频作为驱动，生成口型、表情与节奏同步的数字人视频（如 Seko Talk、Wan2.2 S2V）。",
+    t2i: "文生图（T2I）：用文字提示生成超清图片，支持 Qwen-Image / MOSS-Image / Ideogram / HunyuanImage 等模型。适合海报、分镜与素材定帧。",
+    i2i: "图生图（I2I）：在参考图基础上按提示词重绘或编辑，支持多图参考（Qwen-Image-Edit / FLUX.2 / LongCat 等）。适合风格迁移、局部修改与角色一致性创作。",
+    t2av: "文生音视频（T2AV）：由文字同时生成画面与同步声音，支持 MiniMax-H3、MAGI-2、LTX-2.5 等模型。适合带对白、音效的完整短片镜头。",
+    i2av: "图生音视频（I2AV）：以首帧图片加提示词驱动画面，并同步生成与画面对齐的声音（MiniMax-H3 / MAGI-2 / LTX-2.5）。",
+    l2av: "尾帧音视频（L2AV）：给定尾帧图片与提示词，由 MiniMax-H3 反推并生成通向该尾帧的音视频片段，适合衔接固定落幅的镜头。",
+    fl2av: "首尾帧音视频（FL2AV）：同时提供首帧与尾帧图片，由 MiniMax-H3 生成中间过渡画面与同步声音，兼顾起止构图与镜头连贯。",
+    ref2av: "参考音视频（REF2AV）：用参考图片 / 视频 / 音频锁定人物、场景或风格后生成音视频；支持 MiniMax-H3、Singularity V3 与 H3 视频编辑（animate / replace / remake）。",
+    refa2v: "音频驱动（REFA2V）：由 SenseNova-Realita 模型以输入音频驱动人物图像或视频，生成口型、表情与动作同步的数字人片段。",
+    refa2av: "参考语音生视频（REFA2AV）：结合参考语音与提示词，由 SenseNova-Realita 生成人物说话的动作、表情与配套声音，适合口播与角色对白。",
+    sr: "超分辨率（SR）：对图片或视频进行 2× / 4× 放大与细节修复，支持 RelayVSR、SwiftVR、SeedVR2。无需提示词，直接提升分辨率与清晰度。"
+  };
+  const TASK_INTRO_FALLBACK = "选择模型与配置，填写提示词与生成参数，由外部 LightX2V 环境执行推理（不打包引擎与模型）；支持 LoRA、MiniMax-H3 音视频任务与技能一键套用。";
   // 极简模式只暴露 4 个常用单次任务（参考 Tela Precision Minimalism 的 4 个任务导航）；
   // 其余任务（S2V / I2I / MiniMax-H3 5 类）仅工作台提供。
   const MIN_TASKS = ["t2v", "i2v", "flf2v", "t2i"];
@@ -748,6 +766,8 @@
     const task = ($("task").value || "").trim();
     const crumb = $("crumbTask");
     if (crumb) crumb.textContent = TASK_LABEL[task] || task || "生成";
+    const intro = $("taskIntro");
+    if (intro) intro.textContent = TASK_INTRO[task] || TASK_INTRO_FALLBACK;
     renderCtxTasks();
   }
 
@@ -3446,14 +3466,16 @@
   }
   function hwGpuDevice() {
     const env = (CONFIG && CONFIG.env) || {};
-    const backend = String(env.deviceBackend || "auto").trim().toLowerCase();
-    // 仅 NVIDIA CUDA / 自动检测后端查询 nvidia-smi；显式 XPU / ROCm / CPU 后端跳过 GPU 查询
-    if (backend && backend !== "auto" && backend !== "cuda") return null;
+    // 2.9.1 起 GPU 指标走 Windows 原生 PDH + DXGI，不再按后端跳过；设备索引仍取 env.cudaDevices（默认 0）
     const raw = env.cudaDevices == null ? "0" : String(env.cudaDevices);
     const m = raw.match(/\d+/);
     if (!m) return 0;
     const n = parseInt(m[0], 10);
     return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+  function hwGpuBackend() {
+    const env = (CONFIG && CONFIG.env) || {};
+    return String(env.deviceBackend || "auto").trim().toLowerCase() || "auto";
   }
   function renderHwSnapshot(d) {
     HW_SNAP = d || null;
@@ -3518,7 +3540,7 @@
     if (HW_BUSY || document.hidden) return;
     HW_BUSY = true;
     try {
-      const snap = await invoke("hwSnapshot", { device: hwGpuDevice() });
+      const snap = await invoke("hwSnapshot", { device: hwGpuDevice(), backend: hwGpuBackend() });
       renderHwSnapshot(snap);
     } catch (e) {
       if (!HW_SNAP) renderHwSnapshot(null);

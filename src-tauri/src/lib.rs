@@ -592,8 +592,8 @@ async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
 
 /// 2.9.0 硬件监控：左侧导航栏硬件卡片每 3 秒轮询一次（GPU / VRAM / CPU / RAM）。
 #[tauri::command(rename = "hwSnapshot")]
-async fn hw_snapshot(device: Option<u32>) -> hardware::HwSnapshot {
-    hardware::snapshot(device).await
+async fn hw_snapshot(device: Option<u32>, backend: Option<String>) -> hardware::HwSnapshot {
+    hardware::snapshot(device, backend.as_deref()).await
 }
 
 #[tauri::command(rename = "winMinimize")]

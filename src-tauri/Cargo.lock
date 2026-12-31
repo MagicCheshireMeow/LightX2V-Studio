@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "lightx2v-studio"
-version = "2.9.0"
+version = "2.9.1"
 dependencies = [
  "brotli",
  "chrono",
@@ -1898,6 +1898,7 @@ dependencies = [
  "tokio",
  "toml",
  "uuid",
+ "windows",
  "windows-sys 0.59.0",
  "zip",
 ]

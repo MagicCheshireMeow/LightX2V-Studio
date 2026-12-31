@@ -1159,5 +1159,19 @@
  "反馈和建议：": "Feedback & suggestions:",
  "打开 GitHub 仓库（反馈与建议）": "Open GitHub repository (feedback & suggestions)",
  "打开 CNB 仓库（反馈与建议）": "Open CNB repository (feedback & suggestions)",
- "反馈与仓库 / 打赏二维码": "Feedback & repos / donation QR"
+ "反馈与仓库 / 打赏二维码": "Feedback & repos / donation QR",
+ "文生视频（T2V）：只需写一段画面提示词，由 Wan2.1 / Wan2.2 等模型从零生成视频。适合创意镜头、空镜与概念短片，可搭配蒸馏 LoRA 减少推理步数。": "Text to Video (T2V): write a visual prompt and let models such as Wan2.1 / Wan2.2 generate video from scratch. Great for creative shots, empty scenes and concept clips; pair with distilled LoRA to reduce steps.",
+ "图生视频（I2V）：以首帧图片为起点，用提示词描述动作与运镜，让静态画面动起来。适合把插画、分镜或照片转成动态镜头。": "Image to Video (I2V): start from a first-frame image and describe motion and camera moves in the prompt to bring a still image to life. Great for turning illustrations, storyboards or photos into dynamic shots.",
+ "首尾帧（FLF2V）：同时给出首帧与尾帧图片，由模型补全中间的过渡动作与运镜。适合精确控制起止画面，生成连贯的转场镜头。": "First/Last Frame (FLF2V): provide both first and last frame images and let the model fill in the transition motion and camera path. Great for precisely controlling opening and closing frames.",
+ "音频生视频（S2V）：上传一段人声或音频作为驱动，生成口型、表情与节奏同步的数字人视频（如 Seko Talk、Wan2.2 S2V）。": "Audio to Video (S2V): upload a voice or audio track as the driver to generate a talking avatar with lip-sync, expressions and matching rhythm (e.g. Seko Talk, Wan2.2 S2V).",
+ "文生图（T2I）：用文字提示生成超清图片，支持 Qwen-Image / MOSS-Image / Ideogram / HunyuanImage 等模型。适合海报、分镜与素材定帧。": "Text to Image (T2I): generate high-resolution images from text prompts with Qwen-Image / MOSS-Image / Ideogram / HunyuanImage and more. Great for posters, storyboards and key frames.",
+ "图生图（I2I）：在参考图基础上按提示词重绘或编辑，支持多图参考（Qwen-Image-Edit / FLUX.2 / LongCat 等）。适合风格迁移、局部修改与角色一致性创作。": "Image to Image (I2I): redraw or edit a reference image with prompts and multi-image references (Qwen-Image-Edit / FLUX.2 / LongCat, etc.). Great for style transfer, local edits and character consistency.",
+ "文生音视频（T2AV）：由文字同时生成画面与同步声音，支持 MiniMax-H3、MAGI-2、LTX-2.5 等模型。适合带对白、音效的完整短片镜头。": "Text to Audio-Video (T2AV): generate picture and synchronized sound from text with MiniMax-H3, MAGI-2, LTX-2.5 and more. Great for complete short-film shots with dialogue and sound effects.",
+ "图生音视频（I2AV）：以首帧图片加提示词驱动画面，并同步生成与画面对齐的声音（MiniMax-H3 / MAGI-2 / LTX-2.5）。": "Image to Audio-Video (I2AV): drive visuals from a first-frame image plus prompt while generating synchronized sound (MiniMax-H3 / MAGI-2 / LTX-2.5).",
+ "尾帧音视频（L2AV）：给定尾帧图片与提示词，由 MiniMax-H3 反推并生成通向该尾帧的音视频片段，适合衔接固定落幅的镜头。": "Last-Frame Audio-Video (L2AV): provide a last-frame image and prompt; MiniMax-H3 generates the audio-video clip leading to that ending frame, ideal for shots with a fixed final composition.",
+ "首尾帧音视频（FL2AV）：同时提供首帧与尾帧图片，由 MiniMax-H3 生成中间过渡画面与同步声音，兼顾起止构图与镜头连贯。": "First/Last-Frame Audio-Video (FL2AV): provide both first and last frame images; MiniMax-H3 generates the in-between visuals and synchronized sound, balancing start/end framing and continuity.",
+ "参考音视频（REF2AV）：用参考图片 / 视频 / 音频锁定人物、场景或风格后生成音视频；支持 MiniMax-H3、Singularity V3 与 H3 视频编辑（animate / replace / remake）。": "Reference Audio-Video (REF2AV): lock character, scene or style with reference images / videos / audio to generate audio-video; supports MiniMax-H3, Singularity V3 and H3 video editing (animate / replace / remake).",
+ "音频驱动（REFA2V）：由 SenseNova-Realita 模型以输入音频驱动人物图像或视频，生成口型、表情与动作同步的数字人片段。": "Audio-Driven Video (REFA2V): SenseNova-Realita uses input audio to drive a character image or video, producing a digital-human clip with synchronized lip movement, expressions and motion.",
+ "参考语音生视频（REFA2AV）：结合参考语音与提示词，由 SenseNova-Realita 生成人物说话的动作、表情与配套声音，适合口播与角色对白。": "Reference Speech to Video (REFA2AV): combine reference speech and prompts; SenseNova-Realita generates talking motion, expressions and matching sound, ideal for narration and character dialogue.",
+ "超分辨率（SR）：对图片或视频进行 2× / 4× 放大与细节修复，支持 RelayVSR、SwiftVR、SeedVR2。无需提示词，直接提升分辨率与清晰度。": "Super Resolution (SR): upscale and restore images or videos by 2× / 4× with RelayVSR, SwiftVR and SeedVR2. No prompt needed — directly improves resolution and clarity."
 }

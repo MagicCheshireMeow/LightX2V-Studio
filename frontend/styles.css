@@ -791,8 +791,8 @@ h1, h2, h3 { font-family: var(--font-heading); }
   flex: 0 0 var(--rail-w);
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px 10px;
+  gap: 4px;
+  padding: 6px 10px 8px;
   min-height: 0;
   background: var(--rail-bg);
   color: var(--rail-ink);
@@ -806,7 +806,7 @@ h1, h2, h3 { font-family: var(--font-heading); }
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 30px;
+  min-height: 28px;
   padding: 0 2px 0 6px;
   flex: none;
 }
@@ -852,14 +852,14 @@ h1, h2, h3 { font-family: var(--font-heading); }
 }
 
 .nav-cap {
-  padding: 10px 10px 4px;
+  padding: 6px 10px 2px;
   font-size: 10.5px;
   font-weight: 650;
   letter-spacing: .10em;
   color: var(--rail-muted);
   white-space: nowrap;
 }
-.nav-cap:first-child { padding-top: 2px; }
+.nav-cap:first-child { padding-top: 1px; }
 
 .nav-item {
   position: relative;
@@ -867,7 +867,7 @@ h1, h2, h3 { font-family: var(--font-heading); }
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px 10px;
+  padding: 8px 10px;
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -920,11 +920,11 @@ h1, h2, h3 { font-family: var(--font-heading); }
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
+  gap: 6px;
+  padding-top: 6px;
   border-top: 1px solid var(--rail-line);
 }
-.pref-row { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.pref-row { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .pref-label { font-size: 10.5px; font-weight: 650; letter-spacing: .08em; color: var(--rail-muted); padding-left: 2px; }
 
 .rail-tool {
@@ -959,11 +959,13 @@ h1, h2, h3 { font-family: var(--font-heading); }
 .dot-i.warn { background: #F5A623; }
 .dot-i.err { background: #E74C3C; }
 
-/* 2.9.0 左侧导航栏硬件监控（参考 Tela-H3-Studio device-monitor：GPU / VRAM / CPU / RAM） */
+/* 2.9.0 左侧导航栏硬件监控（参考 Tela-H3-Studio device-monitor：GPU / VRAM / CPU / RAM）
+   2.9.1：压缩侧栏纵向间距，并配合 tauri.conf.json 最小窗口高度 820，确保 1280×860 / 最小高度下
+   导航、硬件监控与偏好区都完整可见，不再出现「环境与设置」被截断的视觉重叠。 */
 .hw-dock {
   flex: none;
   min-width: 0;
-  padding: 7px 8px 8px;
+  padding: 6px 8px 7px;
   border: 1px solid var(--rail-line);
   border-radius: 10px;
   background: rgba(255, 255, 255, .045);
@@ -1021,7 +1023,7 @@ h1, h2, h3 { font-family: var(--font-heading); }
   transition: transform var(--motion-fast), color var(--motion-fast);
 }
 .hw-dock-toggle:hover .hw-dock-arrow { color: var(--rail-ink); }
-.hw-dock-list { display: flex; flex-direction: column; gap: 5px; margin-top: 7px; }
+.hw-dock-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .hw-meter { min-width: 0; }
 .hw-k-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; line-height: 1.25; }
 .hw-k { flex: none; font-size: 10px; font-weight: 650; letter-spacing: .06em; color: var(--rail-muted); }
@@ -1054,7 +1056,7 @@ h1, h2, h3 { font-family: var(--font-heading); }
 .hw-fill-ram { background: linear-gradient(90deg, #F59E0B, #FBBF24); }
 .hw-fill[data-lvl="warn"] { background: linear-gradient(90deg, #F59E0B, #FBBF24); }
 .hw-fill[data-lvl="hot"] { background: linear-gradient(90deg, #EF4444, #F87171); }
-.hw-dock.collapsed { padding-bottom: 7px; }
+.hw-dock.collapsed { padding-bottom: 6px; }
 .hw-dock.collapsed .hw-dock-panel { display: none; }
 .hw-dock.collapsed .hw-dock-mini { display: inline; }
 

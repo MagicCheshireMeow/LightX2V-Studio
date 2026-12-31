@@ -9,7 +9,7 @@ $tauriDir = Join-Path $root "src-tauri"
 $distDir = Join-Path $root "dist"
 $outExe = Join-Path $distDir "LightX2V Studio.exe"
 $runtimeArchive = Join-Path $tauriDir "resources\python312-runtime.tar.xz"
-$runtimeUrl = "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.9.0/python312-runtime-3.12.16-trimA-v1.tar.xz"
+$runtimeUrl = "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/download/v2.9.1/python312-runtime-3.12.16-trimA-v1.tar.xz"
 $runtimeSize = 9980896
 $runtimeSha256 = "E4EADAA41B7E30490FD5B22C20F9E044ADC44F98B371A9D5A244E2BD1139D11C"
 

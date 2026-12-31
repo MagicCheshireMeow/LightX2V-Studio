@@ -1,6 +1,6 @@
 [package]
 name = "lightx2v-studio"
-version = "2.9.0"
+version = "2.9.1"
 description = "LightX2V Studio — 极简 / 工作台双模式 LightX2V 视频/图像/音视频生成工作台（Tauri 2 单文件 GUI）"
 edition = "2021"
 rust-version = "1.77.2"
@@ -31,10 +31,12 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Performance",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
