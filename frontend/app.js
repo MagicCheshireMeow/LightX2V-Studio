@@ -1284,17 +1284,18 @@
         ? `<span class="err-t">✗</span> 目录不存在：${esc(e.lightx2vDir)}`
         : '<span class="err-t">✗</span> 未设置项目目录';
     const py = e.python || {};
-    const embeddedPy = e.embeddedPythonVersion
-      ? (e.embeddedPythonError
-        ? `内置精简 Python ${esc(e.embeddedPythonVersion)} 解压失败`
-        : `内置精简 Python ${esc(e.embeddedPythonVersion)} 尚未解压`)
+    const portableMb = ((Number(e.portablePythonBytes || 0)) / 1048576).toFixed(1);
+    const portablePy = e.portablePythonVersion
+      ? (e.portablePythonError
+        ? `精简 Python ${esc(e.portablePythonVersion)} 运行时准备失败`
+        : `精简 Python ${esc(e.portablePythonVersion)} 尚未下载（约 ${portableMb} MB，安装引擎时按需下载）`)
       : "";
     const pyText = py.exists
       ? (py.error
         ? `<span class="err-t">✗</span> ${esc(py.error)}`
         : `<span class="ok-t">✓</span> Python ${esc(py.version || "?")} · <span class="mono">${esc(py.resolved)}</span> <span class="hint">（${esc(py.source || "")}）</span>`)
-      : (embeddedPy
-        ? `<span class="warn-t">⚠</span> ${embeddedPy}`
+      : (portablePy
+        ? `<span class="warn-t">⚠</span> ${portablePy}`
         : '<span class="err-t">✗</span> 未找到 Python 解释器');
     const cliText = (e.cliMode === "modern"
       ? "新版 CLI（--size / --num_frames）"
@@ -1319,7 +1320,7 @@
 
     const critical = [];
     if (!lxOk) critical.push(e.lightx2vDir ? "LightX2V 项目目录不存在" : "未设置 LightX2V 项目目录");
-    if (!py.exists) critical.push(embeddedPy || "未找到 Python 解释器");
+    if (!py.exists) critical.push(portablePy || "未找到 Python 解释器");
     else if (py.error) critical.push(py.error);
     else if (lxOk && !py.lightx2vOrigin && !py.lightx2vVersion) critical.push("当前 Python 环境未检测到 lightx2v 包");
     const warnBox = $("envWarn");
@@ -1341,12 +1342,13 @@
     const gpuText = (e.gpus && e.gpus.length)
       ? e.gpus.map(gpuLine).join("<br>")
       : `<span class="warn-t">未检测到 GPU（当前后端：${esc(e.backendLabel || backendLabelOf(e.backend))}）</span>`;
+    const portableMb = ((Number(e.portablePythonBytes || 0)) / 1048576).toFixed(1);
     const rows = [
       kvRow("项目目录", e.lightx2vDirExists ? `<span class="ok-t">✓</span> ${esc(e.lightx2vDir)}` : `<span class="err-t">✗</span> ${e.lightx2vDir ? "不存在" : "未设置"}`),
       kvRow("Python", py.exists
         ? `<span class="ok-t">✓</span> ${esc(py.version || "?")} · ${esc(py.source || "")}<br><span class="mono">${esc(py.resolved)}</span>`
-        : (e.embeddedPythonVersion
-          ? `<span class="warn-t">⚠</span> ${esc(e.embeddedPythonError ? `内置精简 Python ${e.embeddedPythonVersion} 解压失败` : `内置精简 Python ${e.embeddedPythonVersion} 尚未解压`)}`
+        : (e.portablePythonVersion
+          ? `<span class="warn-t">⚠</span> ${esc(e.portablePythonError ? `精简 Python ${e.portablePythonVersion} 运行时准备失败` : `精简 Python ${e.portablePythonVersion} 尚未下载（约 ${portableMb} MB，安装引擎时按需下载）`)}`
           : `<span class="err-t">✗</span> ${esc(py.error || "未找到")}`)),
       kvRow("lightx2v", py.lightx2vOrigin
         ? `<span class="ok-t">✓</span> ${esc(py.lightx2vOrigin)}${py.lightx2vVersion ? "（v" + esc(py.lightx2vVersion) + "）" : ""}`
@@ -2442,10 +2444,13 @@
       : '<span class="warn-t">未检测到可导入的 lightx2v</span>';
     const baseText = s.basePython && s.basePython.ok
       ? `<span class="ok-t">✓</span> Python ${esc(s.basePython.version)} · ${esc(s.basePython.note)}<br><span class="mono">${esc(s.basePython.path)}</span>`
-      : `<span class="warn-t">${esc((s.basePython && s.basePython.note) || "未找到 Python 3.10–3.12（将解压内置精简便携 Python 3.12）")}</span>`;
-    const embeddedText = s.embeddedPythonVersion
-      ? `<span class="ok-t">✓</span> 内嵌精简便携 Python ${esc(s.embeddedPythonVersion)}（约 ${(Number(s.embeddedPythonBytes || 0) / 1048576).toFixed(1)} MB，首次启动自动解压，无需联网下载）${s.portablePython ? `<br><span class="mono">${esc(s.portablePython)}</span>` : ""}`
-      : '<span class="warn-t">未内嵌</span>';
+      : `<span class="warn-t">${esc((s.basePython && s.basePython.note) || "未找到 Python 3.10–3.12（安装时按需下载精简 Python 3.12）")}</span>`;
+    const portableMb = (Number(s.portablePythonBytes || 0) / 1048576).toFixed(1);
+    const portableText = s.portablePython
+      ? `<span class="ok-t">✓</span> 已解压：精简便携 Python ${esc(s.portablePythonVersion || "")}<br><span class="mono">${esc(s.portablePython)}</span>`
+      : (s.portablePythonVersion
+        ? `<span class="warn-t">未下载</span> 精简 Python ${esc(s.portablePythonVersion)}（约 ${portableMb} MB，安装引擎时按需下载，支持断点续传）`
+        : "—");
     const gpuText = (s.gpus && s.gpus.length)
       ? s.gpus.map(gpuLine).join("<br>")
       : `<span class="warn-t">未检测到 GPU（当前后端：${esc(s.backendLabel || backendLabelOf(s.backend))}）</span>`;
@@ -2458,7 +2463,7 @@
       kvRow("PyTorch", torchText),
       kvRow("lightx2v", lxText),
       kvRow("基础 Python", baseText),
-      kvRow("内置 Python", embeddedText),
+      kvRow("精简 Python", portableText),
       kvRow("计算后端", backendText)
     ];
     if (s.backend === "xpu") {

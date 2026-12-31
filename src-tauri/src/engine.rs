@@ -78,11 +78,11 @@ pub struct EnvReport {
     pub backend_label: String,
     /// 是否检测到 Intel oneAPI（setvars.bat）。
     pub oneapi_detected: bool,
-    /// 内嵌精简 Python 运行时版本（非空表示当前 exe 已内嵌，可按需自动解压）。
-    pub embedded_python_version: String,
-    pub embedded_python_bytes: u64,
-    /// 内嵌 Python 自动解压 / 校验失败时的原因（空表示正常）。
-    pub embedded_python_error: String,
+    /// 精简便携 Python 运行时版本（非空表示可下载/已解压，不再内嵌 exe）。
+    pub portable_python_version: String,
+    pub portable_python_bytes: u64,
+    /// 精简 Python 准备失败时的原因（空表示正常）。
+    pub portable_python_error: String,
     pub warnings: Vec<String>,
 }
 
@@ -172,7 +172,7 @@ pub fn resolve_python(env: &EnvConfig) -> (PathBuf, String) {
     };
     let portable_dir = runtime_dir.join("python");
     let portable_src = if portable_dir.join(".lx2v-embedded-python").is_file() {
-        "内置便携 Python"
+        "精简便携 Python"
     } else {
         "便携 Python"
     };
@@ -697,28 +697,9 @@ pub async fn scan_env(env: &EnvConfig) -> EnvReport {
     report.cli_py_exists = cli_py;
     report.cli_mode = resolve_cli_mode(&report.cli_mode_setting, &lx_path).to_string();
 
-    let rt = env.runtime_dir.trim();
-    let runtime_dir = if rt.is_empty() {
-        crate::constants::runtime_dir_default()
-    } else {
-        PathBuf::from(rt)
-    };
-    let (mut python_path, mut source) = resolve_python(env);
-    report.embedded_python_version = crate::installer::EMBEDDED_PYTHON_VERSION.to_string();
-    report.embedded_python_bytes = crate::installer::EMBEDDED_PYTHON_ARCHIVE.len() as u64;
-    if !python_path.is_file() {
-        // 2.7.1：本机没有任何可用解释器时，首次环境检测就把内嵌的精简 Python 解压出来，
-        // 避免「已内置 Python 但运行环境卡仍显示未找到 Python 解释器」。
-        let rt_for_extract = runtime_dir.clone();
-        match tauri::async_runtime::spawn_blocking(move || crate::installer::ensure_embedded_python(&rt_for_extract)).await {
-            Ok(Ok(py)) => {
-                python_path = py;
-                source = "内置便携 Python".to_string();
-            }
-            Ok(Err(err)) => report.embedded_python_error = err,
-            Err(err) => report.embedded_python_error = format!("解压内置便携 Python 任务失败：{}", err),
-        }
-    }
+    let (python_path, source) = resolve_python(env);
+    report.portable_python_version = crate::installer::PORTABLE_PYTHON_VERSION.to_string();
+    report.portable_python_bytes = crate::installer::PORTABLE_PYTHON_ARCHIVE_BYTES;
     let py_str = python_path.to_string_lossy().to_string();
     let mut probe = PythonProbe {
         resolved: py_str.clone(),
@@ -736,8 +717,8 @@ pub async fn scan_env(env: &EnvConfig) -> EnvReport {
             lxv
         };
         probe.error = error;
-    } else if !report.embedded_python_error.is_empty() {
-        probe.error = format!("内置精简 Python 解压失败：{}", report.embedded_python_error);
+    } else if !report.portable_python_error.is_empty() {
+        probe.error = format!("精简 Python 运行时准备失败：{}", report.portable_python_error);
     } else {
         probe.error = "未找到 Python 解释器".to_string();
     }
@@ -777,13 +758,17 @@ pub async fn scan_env(env: &EnvConfig) -> EnvReport {
         warnings.push("该目录下没有 lightx2v 包：请确认选择的是 LightX2V 仓库根目录（包含 lightx2v/ 与 configs/）。".to_string());
     }
     if !report.python.exists {
-        if !report.embedded_python_error.is_empty() {
+        if !report.portable_python_error.is_empty() {
             warnings.push(format!(
-                "内置精简 Python {} 自动解压失败：{}",
-                report.embedded_python_version, report.embedded_python_error
+                "精简 Python {} 运行时准备失败：{}",
+                report.portable_python_version, report.portable_python_error
             ));
         } else {
-            warnings.push("未找到 Python 解释器：请在「环境与设置」中指定 LightX2V 环境的 python.exe。".to_string());
+            warnings.push(format!(
+                "未找到 Python 解释器：安装引擎时将按需下载精简 Python {} 运行时（约 {:.1} MB，支持断点续传），或在「环境与设置」指定 LightX2V 环境的 python.exe。",
+                report.portable_python_version,
+                report.portable_python_bytes as f64 / 1048576.0
+            ));
         }
     } else if !report.python.error.is_empty() {
         warnings.push(format!("Python 探测失败：{}", report.python.error));
@@ -942,7 +927,7 @@ mod tests {
         fs::write(py_dir.join(".lx2v-embedded-python"), b"tag").unwrap();
         let (p2, source2) = resolve_python(&env);
         assert_eq!(p2, fake);
-        assert_eq!(source2, "内置便携 Python");
+        assert_eq!(source2, "精简便携 Python");
         let _ = fs::remove_dir_all(&dir);
     }
 }

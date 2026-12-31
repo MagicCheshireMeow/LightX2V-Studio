@@ -4,7 +4,7 @@
   <img src="frontend/assets/logo.png" width="112" alt="LightX2V Studio logo" />
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.8.1-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
+[![Release](https://img.shields.io/badge/Release-v2.8.2-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-10B981)](#下载与运行)
 [![Engine](https://img.shields.io/badge/Engine-ModelTC%2FLightX2V-111827)](https://github.com/ModelTC/LightX2V)
 
@@ -12,7 +12,7 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 它既可以调用你本机已有的 LightX2V 环境，也可以在应用内一键下载引擎、创建独立 Python 虚拟环境并安装 PyTorch 与 LightX2V 依赖，所有内容都保存在应用自己的数据目录，不会修改系统 Python。
 
-> 当前版本：**2.8.1**（Windows x64）
+> 当前版本：**2.8.2**（Windows x64）
 
 ![极简模式 · 新手档](screenshots/01-minimal-beginner-light.png)
 
@@ -22,7 +22,7 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 - **丰富的生成任务**：支持 T2V、I2V、FLF2V、S2V、T2I、I2I 等基础任务，以及 MiniMax-H3 音视频、参考生成、视频超分等进阶任务。
 - **模型库**：内置 28 个推荐模型，标注下载体积与建议预留空间；支持 Hugging Face、hf-mirror、ModelScope 多个下载源，下载任务支持暂停、继续和退出后恢复。
 - **独立运行环境**：应用内完成引擎下载、虚拟环境创建、PyTorch 与 LightX2V 依赖安装；支持 NVIDIA CUDA、Intel XPU、ROCm、CPU 等后端配置。
-- **内置精简 Python**：内嵌经过裁剪的 CPython 3.12.16 Windows x64 运行时（约 9.5 MB 压缩包），首次运行时自动解压到 `runtime\python`，无需单独下载完整 Python。
+- **精简 exe + 按需精简 Python**：主程序不内嵌 Python 运行时（仅约 5.3 MB）；安装引擎且本机没有可用 Python 3.10–3.12 时，自动从 Releases 按需下载经过裁剪的 CPython 3.12.16 Windows x64 运行时（约 9.5 MB 压缩包），大小与 SHA-256 校验后解压到 `runtime\python`，支持 `curl -C -` 断点续传（GitHub 默认、CNB 备用、gh-proxy 兜底）。
 - **LoRA 与快捷配方**：支持多个 LoRA、强度与 alpha 配置，可将常用参数保存为快捷配方或提示词。
 - **资产中心**：统一管理生成作品、参考素材、提示词与模型配方，支持批量选择、删除与清空。
 - **技能库**：内置 5 个示例技能，支持从 ZIP 压缩包、GitHub 仓库、raw `SKILL.md` 或 `.skill.json` 链接安装。
@@ -37,9 +37,9 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 | --- | --- |
 | ![工作台 · 深色](screenshots/24-workbench-tabs-dark.png) | ![模型库 · 体积与续传](screenshots/31-models-size-resume.png) |
 
-| 环境与设置 · 引擎 | 环境与设置 · 内置 Python |
+| 环境与设置 · 引擎 | 环境与设置 · 精简 Python 按需运行时 |
 | --- | --- |
-| ![环境与设置 · 引擎](screenshots/30-settings-engine-light.png) | ![环境与设置 · 内置 Python](screenshots/32-settings-embedded-python.png) |
+| ![环境与设置 · 引擎](screenshots/30-settings-engine-light.png) | ![环境与设置 · 精简 Python](screenshots/32-settings-embedded-python.png) |
 
 ## 运行要求
 
@@ -54,10 +54,10 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 | Release 资产 | 大小 | 说明 |
 | --- | --- | --- |
-| `LightX2V.Studio.exe` | 15,281,664 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
-| `en.json.br` | 30,413 B | English 语言包 |
-| `zh-TW.json.br` | 27,149 B | 繁體中文语言包 |
-| `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（与 2.8.1 内置版本一致） |
+| `LightX2V.Studio.exe` | 5,308,416 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
+| `en.json.br` | 30,627 B | English 语言包 |
+| `zh-TW.json.br` | 26,232 B | 繁體中文语言包 |
+| `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（安装引擎时按需下载，已核实裁剪清单） |
 | `python312-runtime.json` | 1,631 B | 运行时归档构建清单 |
 | `SHA256SUMS.txt` | — | 所有资产的 SHA-256 校验值 |
 
@@ -73,12 +73,19 @@ LightX2V Studio/
 
 简体中文已内置于主程序，无需额外语言包。双击 `LightX2V Studio.exe` 即可运行，首次运行时应用会在自身目录创建配置、日志、输出与技能目录，便携模式下配置保存在同目录的 `LightX2V Studio.conf`（TOML）；若当前目录不可写，则回退到 `%APPDATA%\LightX2V Studio`。
 
-`python312-runtime-3.12.16-trimA-v1.tar.xz` 单独提供为离线备用或后续按需下载资产；2.8.1 主程序首次运行会自动解压内置的同版本运行时，也可用于从源码构建时补齐资源。
+### 精简 Python 运行时（按需下载）
+
+主程序**不再内嵌** Python 运行时，保持约 5.3 MB 的精简体积。只有当你在「环境与设置 › 引擎与运行环境」安装引擎、且本机没有可用的 Python 3.10–3.12 时，应用才会按需下载 `python312-runtime-3.12.16-trimA-v1.tar.xz`（9,980,896 B，固定 SHA-256 校验）：
+
+- 下载源顺序为 GitHub Releases（默认）→ CNB Releases（备用）→ gh-proxy 镜像兜底。
+- 下载到 `<运行环境目录>\downloads\` 并记录 `.url` 来源标记，使用 `curl -C -` 断点续传；停止安装或退出应用后分片保留，下次安装 / 启动自动续传。
+- 大小与 SHA-256 校验通过后解压到 `<运行环境目录>\python`，清理归档并校验 Python 3.12.16。
+- 你也可以在设置中手动指定已有的 Python 3.10–3.12，或把该归档预先放到 `<运行环境目录>\downloads\` 下离线复用。
 
 `LightX2V.Studio.exe` 的 SHA-256：
 
 ```text
-D4B934350BE4E9EC52CE95AA2A5722AEBD6634449581582BA37E140EF0C24999
+E550B55F12FD83363F03DF5D83A4E75409F171B18505D29FBBDB0CC8458C7792
 ```
 
 ## 软件内自动更新
@@ -100,6 +107,7 @@ D4B934350BE4E9EC52CE95AA2A5722AEBD6634449581582BA37E140EF0C24999
 - MSVC Build Tools 与 Windows SDK
 - WebView2 SDK（通常随 Windows SDK / Visual Studio 安装）
 - Node.js 18+（可选，仅用于重新生成 Brotli 语言包）
+- Python 3（可选，仅用于重新生成 i18n 源字典；构建本身不依赖）
 
 ### 构建步骤
 
@@ -111,7 +119,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 `build.ps1` 会：
 
-1. 如果缺少 `src-tauri\resources\python312-runtime.tar.xz`，自动从 Release 下载 `python312-runtime-3.12.16-trimA-v1.tar.xz` 并校验大小与 SHA-256；
+1. 如果缺少 `src-tauri\resources\python312-runtime.tar.xz`，自动从 Release 下载 `python312-runtime-3.12.16-trimA-v1.tar.xz` 并校验大小与 SHA-256（仅用于本地单元测试校验，不编入 exe）；
 2. 执行 `cargo test --lib` 与 `cargo build --release --features custom-protocol`；
 3. 将生成的 exe 复制到 `dist\LightX2V Studio.exe`；如果本机安装了 Node.js，还会重新压缩 `dist\locales\*.json.br`。
 
@@ -138,7 +146,7 @@ cargo build --release --features custom-protocol
 ├── frontend/                   # 静态界面（HTML / CSS / JS / 语言包 / 图标）
 ├── src-tauri/                  # Rust 后端与 Tauri 配置
 │   ├── src/                    # 配置、引擎安装、队列、技能、资产等模块
-│   ├── resources/              # 精简 Python 运行时清单（归档在构建时从 Release 获取）
+│   ├── resources/              # 精简 Python 运行时清单（归档仅本地测试用，不编入 exe）
 │   ├── scripts/                # Python 运行时裁剪、Singularity 预处理脚本
 │   ├── icons/                  # 应用图标
 │   ├── capabilities/           # Tauri 权限配置
@@ -163,15 +171,15 @@ cargo build --release --features custom-protocol
 | `logs/` | 运行日志 |
 | `outputs/` | 默认生成输出 |
 | `skills/` | 技能文件 |
-| `runtime/` | 独立运行环境、内置 Python 与下载缓存 |
+| `runtime/` | 独立运行环境、按需下载的精简 Python 与下载缓存 |
 
 如果 exe 所在目录不可写，应用会改用 `%APPDATA%\LightX2V Studio`。
 
 ## 注意事项与限制
 
-- 内嵌的 Python 仅包含 CPython 3.12.16 解释器与标准库，不包含 PyTorch 或 LightX2V 第三方依赖；这些依赖在安装引擎时按所选后端安装到独立虚拟环境。
-- 内置 Python 解压使用 Windows 自带的 `tar.exe`（需支持 `.xz`，Windows 10 1803+ 与 Windows 11 自带）。
-- 模型权重、引擎源码与依赖包均不随仓库或 Release 分发，需要联网下载或手动指定本地路径。
+- 按需下载的 Python 运行时仅包含 CPython 3.12.16 解释器与标准库，不包含 PyTorch 或 LightX2V 第三方依赖；这些依赖在安装引擎时按所选后端安装到独立虚拟环境。
+- 运行时解压使用 Windows 自带的 `tar.exe`（需支持 `.xz`，Windows 10 1803+ 与 Windows 11 自带）。
+- 模型权重与 PyTorch / LightX2V 依赖包不随仓库或 Release 分发，需要联网下载或手动指定本地路径；引擎源码由安装流程下载。
 - 本仓库当前主要面向 Windows；macOS / Linux 未做运行验证。
 - 生成的模型内容和第三方模型行为由对应上游项目及其许可协议约束。
 

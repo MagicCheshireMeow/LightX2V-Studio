@@ -9,17 +9,20 @@
 //! 5 个步骤：engine → python → venv → torch → lightx2v；每步独立状态（success / skipped / warning / failed），
 //! 失败即停止并保留已完成步骤，下次重试时会跳过已完成的部分（幂等）。
 //!
-//! 2.7.0：精简便携 Python 3.12.16 运行时（解压 37.5 MiB，删除 tkinter/tcl/idlelib/测试扩展/全部 __pycache__，
-//! 保留 pip / ensurepip / venv / sqlite3 / ssl）以 tar.xz（约 9.5 MiB）内嵌在 exe 中；未找到本机可用
-//! Python 3.10–3.12 时直接从 exe 写出并用系统 tar.exe 解压，不再联网下载完整 Python 环境。
+//! 2.7.0 / 2.8.2：精简便携 Python 3.12.16 运行时（解压约 37.5 MiB，删除 tkinter/tcl/idlelib/测试扩展/全部 __pycache__，
+//! 保留 pip / ensurepip / venv / sqlite3 / ssl）以 tar.xz（9.5 MiB）发布在 GitHub Releases（CNB 备用），
+//! **不再内嵌进 exe**；安装引擎且未找到本机可用 Python 3.10–3.12 时才按需下载（固定大小 + SHA-256 校验，
+//! `curl -C -` 断点续传；停止 / 退出后保留分片，下次安装继续）。
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -36,13 +39,24 @@ use crate::util::{now_ms, strip_ansi};
 pub const ENGINE_ZIP_GHPROXY: &str = "https://gh-proxy.com/https://github.com/ModelTC/LightX2V/archive/refs/heads/main.zip";
 pub const ENGINE_ZIP_GITEE: &str = "https://gitee.com/dulang104/LightX2V/repository/archive/main.zip";
 pub const ENGINE_ZIP_GITHUB: &str = "https://github.com/ModelTC/LightX2V/archive/refs/heads/main.zip";
-/// 2.7.0：内嵌的精简便携 Python 3.12.16 运行时归档（tar.xz，方案 A；由
-/// `src-tauri/scripts/build_python_runtime.py` 生成，可复现）。
-pub const EMBEDDED_PYTHON_ARCHIVE: &[u8] = include_bytes!("../resources/python312-runtime.tar.xz");
-pub const EMBEDDED_PYTHON_VERSION: &str = "3.12.16";
-pub const EMBEDDED_PYTHON_TAG: &str = "embedded-python-3.12.16-trimA-v1";
-const EMBEDDED_PYTHON_ARCHIVE_FILE: &str = "python-embedded-runtime.tar.xz";
-const EMBEDDED_PYTHON_MARKER: &str = ".lx2v-embedded-python";
+/// 2.8.2：精简便携 Python 3.12.16 运行时归档（tar.xz，方案 A；由
+/// `src-tauri/scripts/build_python_runtime.py` 生成，可复现）发布在 Releases，不再 include_bytes 进 exe。
+/// 安装引擎时未找到本机 Python 3.10–3.12 才按需下载：GitHub 默认、CNB 备用、gh-proxy 兜底；
+/// 归档固定大小与 SHA-256 校验，下载到 `<runtime_dir>\downloads\` 并用 curl -C - 断点续传。
+pub const PORTABLE_PYTHON_VERSION: &str = "3.12.16";
+pub const PORTABLE_PYTHON_ARCHIVE_NAME: &str = "python312-runtime-3.12.16-trimA-v1.tar.xz";
+pub const PORTABLE_PYTHON_ARCHIVE_BYTES: u64 = 9_980_896;
+pub const PORTABLE_PYTHON_ARCHIVE_SHA256: &str =
+    "e4eadaa41b7e30490fd5b22c20f9e044adc44f98b371a9d5a244e2bd1139d11c";
+pub const PORTABLE_PYTHON_URL_GITHUB: &str =
+    "https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/latest/download/python312-runtime-3.12.16-trimA-v1.tar.xz";
+pub const PORTABLE_PYTHON_URL_CNB: &str =
+    "https://cnb.cool/MagicCheshireMeow/LightX2V-Studio/-/releases/latest/download/python312-runtime-3.12.16-trimA-v1.tar.xz";
+pub const PORTABLE_PYTHON_URL_GHPROXY: &str =
+    "https://gh-proxy.com/https://github.com/MagicCheshireMeow/LightX2V-Studio/releases/latest/download/python312-runtime-3.12.16-trimA-v1.tar.xz";
+const PORTABLE_PYTHON_TAG: &str = "embedded-python-3.12.16-trimA-v1";
+const PORTABLE_PYTHON_MARKER: &str = ".lx2v-embedded-python";
+const PORTABLE_PYTHON_UA: &str = concat!("LightX2V-Studio/", env!("CARGO_PKG_VERSION"));
 
 const CANCELLED_MARKER: &str = "__install_cancelled__";
 
@@ -198,9 +212,9 @@ pub struct EngineStatus {
     pub lx_origin: String,
     pub base_python: BasePythonInfo,
     pub portable_python: String,
-    /// 2.7.0：exe 内嵌的精简便携 Python 版本与 tar.xz 归档字节数（用于界面展示与测试断言）
-    pub embedded_python_version: String,
-    pub embedded_python_bytes: u64,
+    /// 2.8.2：按需下载的精简便携 Python 版本与归档字节数（用于界面展示与测试断言）
+    pub portable_python_version: String,
+    pub portable_python_bytes: u64,
     pub gpus: Vec<GpuInfo>,
     pub backend_setting: String,
     pub backend: String,
@@ -493,20 +507,20 @@ fn move_dir(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 内嵌 Python 解压 / 复用时的进程内互斥，避免启动扫描与安装步骤并发解压同一目录。
-static EMBEDDED_PYTHON_LOCK: Mutex<()> = Mutex::new(());
+/// 精简 Python 解压 / 复用时的进程内互斥，避免安装步骤并发解压同一目录。
+static PORTABLE_PYTHON_LOCK: Mutex<()> = Mutex::new(());
 
-fn embedded_python_version_of(py: &Path) -> Result<String, String> {
+fn portable_python_version_of(py: &Path) -> Result<String, String> {
     let out = std::process::Command::new(py)
         .args(["-c", "import sys;print(sys.version.split()[0])"])
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
-        .map_err(|e| format!("无法运行内置 Python {}：{}", py.display(), e))?;
+        .map_err(|e| format!("无法运行精简 Python {}：{}", py.display(), e))?;
     if !out.status.success() {
         return Err(format!(
-            "内置 Python 版本检测失败（退出码 {}）：{}",
+            "精简 Python 版本检测失败（退出码 {}）：{}",
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
@@ -519,40 +533,130 @@ fn embedded_python_version_of(py: &Path) -> Result<String, String> {
         .trim()
         .to_string();
     if version.is_empty() {
-        return Err("内置 Python 版本检测失败：未输出版本号".to_string());
+        return Err("精简 Python 版本检测失败：未输出版本号".to_string());
     }
     Ok(version)
 }
 
-/// 将内嵌的精简便携 Python 3.12 运行时解压到 `<runtime_dir>\python`（幂等）。
+pub fn portable_python_archive_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("downloads").join(PORTABLE_PYTHON_ARCHIVE_NAME)
+}
+
+/// 已解压的精简便携 Python 可复用（带标记或版本正确）时返回 python.exe。
+pub fn existing_portable_python(runtime_dir: &Path) -> Option<PathBuf> {
+    let target = runtime_dir.join("python");
+    let py = target.join("python.exe");
+    if !py.is_file() {
+        return None;
+    }
+    let marked = target.join(PORTABLE_PYTHON_MARKER).is_file();
+    let version_ok = marked
+        || portable_python_version_of(&py)
+            .map(|v| v == PORTABLE_PYTHON_VERSION)
+            .unwrap_or(false);
+    if version_ok { Some(py) } else { None }
+}
+
+/// 计算文件 SHA-256（小写十六进制），用于校验下载的精简 Python 运行时归档。
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut f = fs::File::open(path).map_err(|e| format!("打开 {} 失败：{e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+fn portable_python_archive_matches(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|m| m.is_file() && m.len() == PORTABLE_PYTHON_ARCHIVE_BYTES)
+        .unwrap_or(false)
+        && sha256_file(path)
+            .map(|h| h.eq_ignore_ascii_case(PORTABLE_PYTHON_ARCHIVE_SHA256))
+            .unwrap_or(false)
+}
+
+fn portable_python_download_urls(runtime_dir: &Path) -> Vec<String> {
+    let mut urls = vec![
+        PORTABLE_PYTHON_URL_GITHUB.to_string(),
+        PORTABLE_PYTHON_URL_CNB.to_string(),
+        PORTABLE_PYTHON_URL_GHPROXY.to_string(),
+    ];
+    let marker = partial_marker(&portable_python_archive_path(runtime_dir));
+    if let Ok(prev) = fs::read_to_string(&marker) {
+        let prev = prev.trim().to_string();
+        if let Some(pos) = urls.iter().position(|u| u == &prev) {
+            if pos > 0 {
+                let item = urls.remove(pos);
+                urls.insert(0, item);
+            }
+        }
+    }
+    urls
+}
+
+fn portable_python_curl_args(archive: &Path, url: &str) -> Vec<String> {
+    vec![
+        "-L".to_string(),
+        "--fail".to_string(),
+        // 断点续传：从已有未完成归档的大小继续下载；网络抖动由 curl 自动重试
+        "-C".to_string(),
+        "-".to_string(),
+        "--retry".to_string(),
+        "5".to_string(),
+        "--retry-delay".to_string(),
+        "2".to_string(),
+        "--connect-timeout".to_string(),
+        "20".to_string(),
+        "--max-time".to_string(),
+        "1800".to_string(),
+        "--progress-bar".to_string(),
+        "-A".to_string(),
+        PORTABLE_PYTHON_UA.to_string(),
+        "-o".to_string(),
+        archive.to_string_lossy().to_string(),
+        url.to_string(),
+    ]
+}
+
+/// 用已下载的 `python312-runtime-3.12.16-trimA-v1.tar.xz` 解压并校验 `<runtime_dir>\python`（幂等）。
 ///
 /// - 已存在 `runtime\python\python.exe` 且版本正确时直接复用，不覆盖用户自备的便携 Python；
-/// - 解压失败时清理临时归档与目录并返回可读原因，不留下半成品；
-/// - 首次检测不到本机 Python 时由环境扫描自动调用，安装步骤也复用同一入口。
-pub fn ensure_embedded_python(runtime_dir: &Path) -> Result<PathBuf, String> {
-    let _guard = EMBEDDED_PYTHON_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let target = runtime_dir.join("python");
-    let existing_py = target.join("python.exe");
-    if existing_py.is_file() {
-        let marked = target.join(EMBEDDED_PYTHON_MARKER).is_file();
-        let version_ok = marked
-            || embedded_python_version_of(&existing_py)
-                .map(|v| v == EMBEDDED_PYTHON_VERSION)
-                .unwrap_or(false);
-        if version_ok {
-            return Ok(existing_py);
-        }
+/// - 解压前校验归档大小与 SHA-256；成功后清理归档与临时目录；
+/// - 解压失败时清理临时目录并返回可读原因，不留下半成品。
+pub fn extract_portable_python_archive(runtime_dir: &Path) -> Result<PathBuf, String> {
+    let _guard = PORTABLE_PYTHON_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(py) = existing_portable_python(runtime_dir) {
+        return Ok(py);
+    }
+    let archive = portable_python_archive_path(runtime_dir);
+    if !archive.is_file() {
+        return Err(format!(
+            "精简 Python {} 运行时归档尚未下载（{}）；请重新点击安装，下载会自动从断点续传",
+            PORTABLE_PYTHON_VERSION,
+            archive.display()
+        ));
+    }
+    if !portable_python_archive_matches(&archive) {
+        let actual = fs::metadata(&archive).map(|m| m.len()).unwrap_or(0);
+        let _ = fs::remove_file(&archive);
+        let _ = fs::remove_file(partial_marker(&archive));
+        return Err(format!(
+            "精简 Python 运行时归档大小或 SHA-256 校验失败（期望 {} 字节 / {}，实际 {} 字节），已删除损坏文件；重新安装会重新下载",
+            PORTABLE_PYTHON_ARCHIVE_BYTES, PORTABLE_PYTHON_ARCHIVE_SHA256, actual
+        ));
     }
 
     let downloads = runtime_dir.join("downloads");
     fs::create_dir_all(&downloads).map_err(|e| format!("创建下载缓存目录失败：{}", e))?;
-    let archive = downloads.join(EMBEDDED_PYTHON_ARCHIVE_FILE);
-    fs::write(&archive, EMBEDDED_PYTHON_ARCHIVE)
-        .map_err(|e| format!("写出内置便携 Python 归档失败（{}）：{}", archive.display(), e))?;
     let extract = downloads.join("py-extract");
     let _ = fs::remove_dir_all(&extract);
     if let Err(e) = fs::create_dir_all(&extract) {
-        let _ = fs::remove_file(&archive);
         return Err(format!("创建解压目录失败：{}", e));
     }
 
@@ -566,9 +670,8 @@ pub fn ensure_embedded_python(runtime_dir: &Path) -> Result<PathBuf, String> {
         Ok(out) => out,
         Err(e) => {
             let _ = fs::remove_dir_all(&extract);
-            let _ = fs::remove_file(&archive);
             return Err(format!(
-                "解压内置便携 Python 失败（无法运行系统 tar.exe；需要 Windows 10 1803+ 的 bsdtar）：{}",
+                "解压精简 Python 失败（无法运行系统 tar.exe；需要 Windows 10 1803+ 的 bsdtar）：{}",
                 e
             ));
         }
@@ -576,6 +679,7 @@ pub fn ensure_embedded_python(runtime_dir: &Path) -> Result<PathBuf, String> {
     if !out.status.success() {
         let _ = fs::remove_dir_all(&extract);
         let _ = fs::remove_file(&archive);
+        let _ = fs::remove_file(partial_marker(&archive));
         let err_tail: String = String::from_utf8_lossy(&out.stderr)
             .trim()
             .chars()
@@ -586,12 +690,13 @@ pub fn ensure_embedded_python(runtime_dir: &Path) -> Result<PathBuf, String> {
             .rev()
             .collect();
         return Err(format!(
-            "解压内置便携 Python 失败（tar 退出码 {}）：{}；请确认系统 tar.exe 支持 .xz（Windows 10 1803+ 自带 bsdtar）；也可在「基础 Python」中指定已安装的 Python 3.10–3.12 后重试",
+            "解压精简 Python 失败（tar 退出码 {}）：{}；请确认系统 tar.exe 支持 .xz（Windows 10 1803+ 自带 bsdtar）；也可在「基础 Python」中指定已安装的 Python 3.10–3.12 后重试",
             out.status.code().unwrap_or(-1),
             err_tail
         ));
     }
 
+    let target = runtime_dir.join("python");
     let src = if extract.join("python").join("python.exe").is_file() {
         extract.join("python")
     } else if extract.join("python.exe").is_file() {
@@ -599,34 +704,35 @@ pub fn ensure_embedded_python(runtime_dir: &Path) -> Result<PathBuf, String> {
     } else {
         let _ = fs::remove_dir_all(&extract);
         let _ = fs::remove_file(&archive);
-        return Err("内置便携 Python 归档结构异常：未找到 python.exe".to_string());
+        let _ = fs::remove_file(partial_marker(&archive));
+        return Err("精简 Python 归档结构异常：未找到 python.exe".to_string());
     };
     if let Err(e) = move_dir(&src, &target) {
         let _ = fs::remove_dir_all(&extract);
-        let _ = fs::remove_file(&archive);
         return Err(format!(
-            "写入内置便携 Python 目录失败（请先关闭占用该目录的进程）：{}",
+            "写入精简 Python 目录失败（请先关闭占用该目录的进程）：{}",
             e
         ));
     }
     let _ = fs::write(
-        target.join(EMBEDDED_PYTHON_MARKER),
-        format!("{}\n", EMBEDDED_PYTHON_TAG),
+        target.join(PORTABLE_PYTHON_MARKER),
+        format!("{}\n", PORTABLE_PYTHON_TAG),
     );
     let _ = fs::remove_dir_all(&extract);
     let _ = fs::remove_file(&archive);
+    let _ = fs::remove_file(partial_marker(&archive));
 
     let py = target.join("python.exe");
     if !py.is_file() {
-        return Err("内置便携 Python 解压后未找到 python.exe".to_string());
+        return Err("精简 Python 解压后未找到 python.exe".to_string());
     }
-    match embedded_python_version_of(&py) {
-        Ok(ver) if ver == EMBEDDED_PYTHON_VERSION => Ok(py),
+    match portable_python_version_of(&py) {
+        Ok(ver) if ver == PORTABLE_PYTHON_VERSION => Ok(py),
         Ok(ver) => {
             let _ = fs::remove_dir_all(&target);
             Err(format!(
-                "内置便携 Python 版本异常：{}（期望 Python {}）",
-                ver, EMBEDDED_PYTHON_VERSION
+                "精简 Python 版本异常：{}（期望 Python {}）",
+                ver, PORTABLE_PYTHON_VERSION
             ))
         }
         Err(e) => {
@@ -713,8 +819,8 @@ pub async fn find_base_python(base_pref: &str, env: &EnvConfig, runtime_dir: &Pa
         cands.push((PathBuf::from(base_pref.trim()), "安装选项指定".to_string()));
     }
     let portable_dir = runtime_dir.join("python");
-    let portable_note = if portable_dir.join(EMBEDDED_PYTHON_MARKER).is_file() {
-        "内置便携 Python（已解压）"
+    let portable_note = if portable_dir.join(PORTABLE_PYTHON_MARKER).is_file() {
+        "精简便携 Python（已解压）"
     } else {
         "便携 Python（已解压）"
     };
@@ -755,7 +861,7 @@ pub async fn find_base_python(base_pref: &str, env: &EnvConfig, runtime_dir: &Pa
         path: String::new(),
         version: String::new(),
         ok: false,
-        note: "未找到 Python 3.10–3.12（安装时将解压内置便携 Python 3.12）".to_string(),
+        note: "未找到 Python 3.10–3.12（安装时将按需下载精简便携 Python 3.12）".to_string(),
     }
 }
 
@@ -786,8 +892,8 @@ pub async fn engine_status(env: &EnvConfig, prefs: &InstallPrefs, installer: &In
     st.venv_exists = venv_py.is_file();
     let portable = runtime_path.join("python").join("python.exe");
     st.portable_python = if portable.is_file() { portable.to_string_lossy().to_string() } else { String::new() };
-    st.embedded_python_version = EMBEDDED_PYTHON_VERSION.to_string();
-    st.embedded_python_bytes = EMBEDDED_PYTHON_ARCHIVE.len() as u64;
+    st.portable_python_version = PORTABLE_PYTHON_VERSION.to_string();
+    st.portable_python_bytes = PORTABLE_PYTHON_ARCHIVE_BYTES;
     let backend_setting = backend::normalize_device_backend(&env.device_backend);
     st.backend_setting = backend_setting.clone();
     st.gpus = engine::probe_gpus_for(&backend_setting).await;
@@ -1168,46 +1274,28 @@ impl Installer {
             base_py = PathBuf::from(&base.path);
             self.set_step("python", "success", &format!("使用 Python {}：{}（{}）", base.version, base.path, base.note)).await;
         } else {
-            let size_mb = EMBEDDED_PYTHON_ARCHIVE.len() as f64 / 1048576.0;
+            let size_mb = PORTABLE_PYTHON_ARCHIVE_BYTES as f64 / 1048576.0;
             self.push_log(
                 "stdout",
-                &format!("-- 未找到可用的 Python 3.10–3.12，解压内置精简便携 Python {}（{:.1} MB，无需联网下载）…", EMBEDDED_PYTHON_VERSION, size_mb),
+                &format!("-- 未找到可用的 Python 3.10–3.12，按需下载精简便携 Python {} 运行时（{:.1} MB，GitHub Releases 默认 / CNB 备用，支持断点续传）…", PORTABLE_PYTHON_VERSION, size_mb),
             )
             .await;
-            self.set_step("python", "running", "解压内置便携 Python 3.12…").await;
-            // 清理 2.6.0 及之前版本可能残留的下载分片
-            let _ = fs::remove_file(downloads.join("python-pbs.tar.gz"));
-            let _ = fs::remove_file(downloads.join("python-pbs.tar.gz.url"));
-            self.push_log(
-                "stdout",
-                &format!(
-                    "$ tar.exe -xf {} -C {}",
-                    downloads.join(EMBEDDED_PYTHON_ARCHIVE_FILE).display(),
-                    downloads.join("py-extract").display()
-                ),
-            )
-            .await;
-            let rt_for_extract = runtime_dir.to_path_buf();
-            let extracted = tauri::async_runtime::spawn_blocking(move || ensure_embedded_python(&rt_for_extract)).await;
-            base_py = match extracted {
-                Ok(Ok(py)) => py,
-                Ok(Err(err)) => return Err(err),
-                Err(err) => return Err(format!("解压内置便携 Python 任务失败：{}", err)),
-            };
+            self.set_step("python", "running", "下载精简 Python 3.12 运行时…").await;
+            base_py = self.ensure_portable_python(runtime_dir).await?;
             bail_if_cancelled!();
             let ver = probe_python_version(&base_py).await.unwrap_or_default();
-            if ver != EMBEDDED_PYTHON_VERSION {
+            if ver != PORTABLE_PYTHON_VERSION {
                 return Err(format!(
-                    "内置便携 Python 版本异常：{}（期望 Python {}）",
+                    "精简便携 Python 版本异常：{}（期望 Python {}）",
                     if ver.is_empty() { "无法读取".to_string() } else { ver },
-                    EMBEDDED_PYTHON_VERSION
+                    PORTABLE_PYTHON_VERSION
                 ));
             }
-            self.set_step("python", "success", &format!("已解压内置便携 Python {}：{}", ver, base_py.display())).await;
+            self.set_step("python", "success", &format!("已准备精简便携 Python {}：{}", ver, base_py.display())).await;
         }
         bail_if_cancelled!();
 
-        // ---------- 3. venv ----------
+    // ---------- 3. venv ----------
         self.set_step("venv", "running", "准备虚拟环境…").await;
         if opts.reinstall && venv_dir.exists() {
             self.push_log("stdout", &format!("-- 重装：删除旧虚拟环境 {}", venv_dir.display())).await;
@@ -1535,6 +1623,98 @@ impl Installer {
         Ok(())
     }
 
+
+        /// 2.8.2：按需下载并解压精简便携 Python 运行时（不内嵌 exe）。
+    /// - 已解压可复用 → 直接返回；
+    /// - 归档已完整且 SHA-256 正确 → 跳过下载，直接解压；
+    /// - 归档未完成 → 按 marker 来源优先（GitHub / CNB / gh-proxy）`curl -C -` 断点续传；
+    /// - 停止安装或退出时保留分片与 `.url` marker，下次安装自动续传。
+    async fn ensure_portable_python(&self, runtime_dir: &Path) -> Result<PathBuf, String> {
+        if let Some(py) = existing_portable_python(runtime_dir) {
+            self.push_log("stdout", &format!("-- 复用已解压的精简便携 Python：{}", py.display())).await;
+            return Ok(py);
+        }
+        let downloads = runtime_dir.join("downloads");
+        fs::create_dir_all(&downloads).map_err(|e| format!("创建下载缓存目录失败：{}", e))?;
+        let archive = portable_python_archive_path(runtime_dir);
+
+        if archive.is_file() {
+            if portable_python_archive_matches(&archive) {
+                self.push_log("stdout", &format!("-- 发现已下载并通过校验的精简 Python 运行时归档：{}", archive.display())).await;
+            } else {
+                let len = fs::metadata(&archive).map(|m| m.len()).unwrap_or(0);
+                if len >= PORTABLE_PYTHON_ARCHIVE_BYTES {
+                    self.push_log("stderr", &format!("-- 精简 Python 运行时归档大小异常（{} 字节，期望 {}），删除后重试", len, PORTABLE_PYTHON_ARCHIVE_BYTES)).await;
+                    let _ = fs::remove_file(&archive);
+                    let _ = fs::remove_file(partial_marker(&archive));
+                } else if len > 0 {
+                    self.push_log("stdout", &format!("-- 发现未完成的精简 Python 运行时归档（{} / {} 字节），将从断点续传", len, PORTABLE_PYTHON_ARCHIVE_BYTES)).await;
+                }
+            }
+        }
+
+        if !portable_python_archive_matches(&archive) {
+            let urls = portable_python_download_urls(runtime_dir);
+            let mut last_err = String::new();
+            for (index, url) in urls.iter().enumerate() {
+                if index > 0 {
+                    self.push_log("stderr", &format!("-- 切换精简 Python 运行时备用下载地址：{}", url)).await;
+                }
+                let existing = prepare_partial(&archive, url);
+                if existing > 0 && existing < PORTABLE_PYTHON_ARCHIVE_BYTES {
+                    self.push_log("stdout", &format!("-- 从 {} 字节处断点续传：{}", existing, url)).await;
+                }
+                let args = portable_python_curl_args(&archive, url);
+                self.push_log("stdout", &format!("$ curl -L -C - --retry 5 --progress-bar -o {} {}", archive.display(), url)).await;
+                let code = self.run_stream("curl.exe", &args, None, &[], Some("python")).await?;
+                if self.is_cancelled().await {
+                    return Err(CANCELLED_MARKER.to_string());
+                }
+                if code != 0 && code != 22 && code != 33 {
+                    let have = fs::metadata(&archive).map(|m| m.len()).unwrap_or(0);
+                    last_err = format!(
+                        "精简 Python 运行时下载失败（curl 退出码 {}，已下载 {} / {} 字节；再次点击安装或重启后会从断点续传）",
+                        code, have, PORTABLE_PYTHON_ARCHIVE_BYTES
+                    );
+                    continue;
+                }
+                if portable_python_archive_matches(&archive) {
+                    self.push_log("stdout", "-- 精简 Python 运行时下载完成，大小与 SHA-256 校验通过").await;
+                    last_err.clear();
+                    break;
+                }
+                let have = fs::metadata(&archive).map(|m| m.len()).unwrap_or(0);
+                last_err = format!(
+                    "精简 Python 运行时归档校验失败（已下载 {} / {} 字节）",
+                    have, PORTABLE_PYTHON_ARCHIVE_BYTES
+                );
+                let _ = fs::remove_file(&archive);
+                let _ = fs::remove_file(partial_marker(&archive));
+            }
+            if !last_err.is_empty() || !portable_python_archive_matches(&archive) {
+                return Err(if last_err.is_empty() {
+                    "精简 Python 运行时下载失败".to_string()
+                } else {
+                    last_err
+                });
+            }
+        }
+
+        self.set_step("python", "running", "校验并解压精简 Python 运行时…").await;
+        self.push_log(
+            "stdout",
+            &format!("$ tar.exe -xf {} -C {}", archive.display(), downloads.join("py-extract").display()),
+        )
+        .await;
+        let rt_for_extract = runtime_dir.to_path_buf();
+        let extracted = tauri::async_runtime::spawn_blocking(move || extract_portable_python_archive(&rt_for_extract)).await;
+        match extracted {
+            Ok(Ok(py)) => Ok(py),
+            Ok(Err(err)) => Err(err),
+            Err(err) => Err(format!("解压精简 Python 运行时任务失败：{}", err)),
+        }
+    }
+
     /// 运行一个命令并把 stdout/stderr 逐行写入安装日志。
     /// `progress_step` 非空时把 `curl --progress-bar` 的百分比解析为当前步骤的进度消息。
     async fn run_stream(
@@ -1584,6 +1764,11 @@ impl Installer {
         let mut last_pct: i64 = -1;
         let mut last_emit = 0i64;
         let mut max_pct: i64 = 0;
+        let progress_label = match progress_step {
+            Some("engine") => "LightX2V 源码",
+            Some("python") => "精简 Python 运行时",
+            _ => "",
+        };
         while let Some((stream, line)) = rx.recv().await {
             if let Some(step_id) = progress_step {
                 if let Some(pct) = parse_curl_percent(&line) {
@@ -1595,7 +1780,7 @@ impl Installer {
                     if p != last_pct && (now - last_emit >= 300 || p >= 100) {
                         last_pct = p;
                         last_emit = now;
-                        self.set_running_message(step_id, &format!("下载中 {}%（{}）", p, if step_id == "engine" { "LightX2V 源码" } else { step_id })).await;
+                        self.set_running_message(step_id, &format!("下载中 {}%（{}）", p, progress_label)).await;
                     }
                     continue;
                 }
@@ -1607,9 +1792,9 @@ impl Installer {
         }
         let status = child.wait().await.map_err(|e| format!("等待 {} 结束失败：{}", program, e))?;
         *self.pid.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        if let Some(step_id) = progress_step {
+        if progress_step.is_some() {
             if max_pct >= 100 {
-                self.push_log("stdout", &format!("-- {} 下载完成（100%）", if step_id == "engine" { "LightX2V 源码" } else { step_id })).await;
+                self.push_log("stdout", &format!("-- {} 下载完成（100%）", progress_label)).await;
             }
         }
         Ok(status.code().unwrap_or(-1))
@@ -1865,19 +2050,20 @@ mod tests {
     }
 
     #[test]
-    fn embedded_python_archive_is_valid_trimmed_tar_xz() {
-        assert_eq!(EMBEDDED_PYTHON_VERSION, "3.12.16");
-        assert_eq!(&EMBEDDED_PYTHON_ARCHIVE[..6], &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00], "xz magic");
+    fn portable_python_archive_matches_manifest_and_trimmed_contents() {
+        assert_eq!(PORTABLE_PYTHON_VERSION, "3.12.16");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join("python312-runtime.tar.xz");
+        assert!(path.is_file(), "missing {}", path.display());
+        assert_eq!(fs::metadata(&path).unwrap().len(), PORTABLE_PYTHON_ARCHIVE_BYTES);
         assert!(
-            EMBEDDED_PYTHON_ARCHIVE.len() > 8_000_000 && EMBEDDED_PYTHON_ARCHIVE.len() < 12_000_000,
-            "embedded archive size {}",
-            EMBEDDED_PYTHON_ARCHIVE.len()
+            sha256_file(&path).unwrap().eq_ignore_ascii_case(PORTABLE_PYTHON_ARCHIVE_SHA256),
+            "runtime archive sha256 mismatch"
         );
-        let dir = std::env::temp_dir().join(format!("lx2v-embedded-py-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let xz = dir.join(EMBEDDED_PYTHON_ARCHIVE_FILE);
-        fs::write(&xz, EMBEDDED_PYTHON_ARCHIVE).unwrap();
-        let out = std::process::Command::new("tar.exe").arg("-tf").arg(&xz).output().expect("run tar.exe -tf");
+        let mut f = fs::File::open(&path).unwrap();
+        let mut magic = [0u8; 6];
+        f.read_exact(&mut magic).unwrap();
+        assert_eq!(&magic, &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00], "xz magic");
+        let out = std::process::Command::new("tar.exe").arg("-tf").arg(&path).output().expect("run tar.exe -tf");
         assert!(out.status.success(), "tar.exe -tf failed: {}", String::from_utf8_lossy(&out.stderr));
         let list = String::from_utf8_lossy(&out.stdout);
         let names: Vec<&str> = list.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -1905,27 +2091,57 @@ mod tests {
             assert!(!n.ends_with("_tkinter.pyd"), "_tkinter leaked: {n}");
             assert!(!n.ends_with("_testcapi.pyd"), "_testcapi leaked: {n}");
         }
+    }
+
+    #[test]
+    fn portable_python_download_order_and_curl_resume() {
+        let dir = std::env::temp_dir().join(format!("lx2v-py-order-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("downloads")).unwrap();
+        let archive = portable_python_archive_path(&dir);
+        let urls = portable_python_download_urls(&dir);
+        assert_eq!(urls[0], PORTABLE_PYTHON_URL_GITHUB);
+        assert_eq!(urls[1], PORTABLE_PYTHON_URL_CNB);
+        assert_eq!(urls[2], PORTABLE_PYTHON_URL_GHPROXY);
+
+        // 上次从 CNB 下载中断：下次应优先继续 CNB，避免丢掉已下载分片
+        fs::write(partial_marker(&archive), PORTABLE_PYTHON_URL_CNB).unwrap();
+        assert_eq!(portable_python_download_urls(&dir)[0], PORTABLE_PYTHON_URL_CNB);
+
+        let args = portable_python_curl_args(&archive, PORTABLE_PYTHON_URL_GITHUB);
+        assert!(args.windows(2).any(|w| w == ["-C", "-"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--retry", "5"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--progress-bar", "-A"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "-o" && w[1] == archive.to_string_lossy()), "{args:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn ensure_embedded_python_extracts_reuses_and_keeps_trimmed() {
+    fn extract_portable_python_from_downloaded_archive_reuses_and_keeps_trimmed() {
         let dir = std::env::temp_dir().join(format!("lx2v-ensure-py-test-{}", uuid::Uuid::new_v4()));
         let rt = dir.join("runtime");
-        let py = ensure_embedded_python(&rt).expect("extract embedded python");
+        let downloads = rt.join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join("python312-runtime.tar.xz");
+        let archive = portable_python_archive_path(&rt);
+        fs::copy(&src, &archive).unwrap();
+        fs::write(partial_marker(&archive), PORTABLE_PYTHON_URL_GITHUB).unwrap();
+        assert!(portable_python_archive_matches(&archive));
+
+        let py = extract_portable_python_archive(&rt).expect("extract portable python");
         assert_eq!(py, rt.join("python").join("python.exe"));
         assert!(py.is_file());
-        let marker = fs::read_to_string(rt.join("python").join(EMBEDDED_PYTHON_MARKER)).unwrap();
-        assert_eq!(marker.trim(), EMBEDDED_PYTHON_TAG);
-        assert_eq!(embedded_python_version_of(&py).unwrap(), EMBEDDED_PYTHON_VERSION);
-        assert!(!rt.join("downloads").join(EMBEDDED_PYTHON_ARCHIVE_FILE).exists());
-        assert!(!rt.join("downloads").join("py-extract").exists());
+        let marker = fs::read_to_string(rt.join("python").join(PORTABLE_PYTHON_MARKER)).unwrap();
+        assert_eq!(marker.trim(), PORTABLE_PYTHON_TAG);
+        assert_eq!(portable_python_version_of(&py).unwrap(), PORTABLE_PYTHON_VERSION);
+        assert!(!archive.exists());
+        assert!(!partial_marker(&archive).exists());
+        assert!(!downloads.join("py-extract").exists());
 
         // 已解压时再次调用必须复用现有目录，不重新解压/覆盖
         let sentinel = rt.join("python").join("user-sentinel.txt");
         fs::write(&sentinel, b"keep").unwrap();
         let before = fs::metadata(&py).unwrap().modified().unwrap();
-        let py2 = ensure_embedded_python(&rt).expect("reuse embedded python");
+        let py2 = existing_portable_python(&rt).expect("reuse portable python");
         assert_eq!(py2, py);
         assert!(sentinel.is_file());
         assert_eq!(fs::metadata(&py2).unwrap().modified().unwrap(), before);
@@ -1946,7 +2162,12 @@ mod tests {
             }
             false
         }
-        assert!(!has_pycache(&rt.join("python")), "__pycache__ regrew in embedded python");
+        assert!(!has_pycache(&rt.join("python")), "__pycache__ regrew in portable python");
+
+        // 未下载归档时应给出明确错误，不假装成功
+        let rt2 = dir.join("runtime-empty");
+        let err = extract_portable_python_archive(&rt2).unwrap_err();
+        assert!(err.contains("尚未下载"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 

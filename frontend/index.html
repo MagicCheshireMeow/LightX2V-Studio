@@ -35,7 +35,7 @@
       </span>
       <b class="tb-name" data-i18n-skip>LightX2V Studio</b>
     </div>
-    <button id="tbAppVersion" class="tb-version" type="button" title="关于 LightX2V Studio">2.8.1</button>
+    <button id="tbAppVersion" class="tb-version" type="button" title="关于 LightX2V Studio">2.8.2</button>
     <div class="tb-drag" data-tauri-drag-region></div>
     <div class="tb-ctl" role="group" aria-label="窗口控制">
       <button id="winMinBtn" class="tb-btn" type="button" title="最小化" aria-label="最小化">
@@ -1214,7 +1214,7 @@
               </div>
               <div class="update-box" id="settingsUpdateBox">
                 <div class="update-head">
-                  <div class="update-title"><span>软件更新</span><span class="update-current"><span>当前版本</span> <span id="settingsUpdateCurrent" data-i18n-skip>2.8.1</span></span></div>
+                  <div class="update-title"><span>软件更新</span><span class="update-current"><span>当前版本</span> <span id="settingsUpdateCurrent" data-i18n-skip>2.8.2</span></span></div>
                   <div class="row wrap">
                     <button class="mini" id="settingsCheckUpdateBtn" type="button">检查更新</button>
                     <button class="mini primary" id="settingsInstallUpdateBtn" type="button" hidden>下载并更新</button>
@@ -1230,8 +1230,8 @@
           <div class="settings-engine-head" id="settingsEngineHead">
             <div class="settings-engine-copy">
               <h2>引擎与运行环境</h2>
-              <p class="hint">自动下载 LightX2V 源码（引擎），并在独立目录创建 Python 虚拟环境（内置精简 Python 3.12 运行时，无需单独下载）、安装 PyTorch 与 LightX2V 依赖 —— 不改动系统 Python；装好后自动把「LightX2V 环境」指向这套环境。</p>
-              <p class="hint">下载支持断点续传：安装被停止或应用退出后，已下载的引擎源码包会保留；下次启动会自动继续未完成的安装，也可再次点击安装从断点续传（内置精简 Python 运行时随应用内嵌，首次启动检测不到本机可用 Python 时自动解压，无需联网下载；pip 25.1+ 的轮子下载同样启用 --resume-retries）。</p>
+              <p class="hint">自动下载 LightX2V 源码（引擎），并在独立目录创建 Python 虚拟环境（缺少可用本机 Python 3.10–3.12 时按需下载精简 Python 3.12 运行时，约 9.5 MB）、安装 PyTorch 与 LightX2V 依赖 —— 不改动系统 Python；装好后自动把「LightX2V 环境」指向这套环境。</p>
+              <p class="hint">下载支持断点续传：安装被停止或应用退出后，已下载的引擎源码包与精简 Python 运行时归档会保留；下次启动会自动继续未完成的安装，也可再次点击安装从断点续传（精简 Python 运行时仅在缺少可用本机 Python 时按需从 GitHub Releases 下载、CNB 备用、校验大小与 SHA-256 后解压；pip 25.1+ 的轮子下载同样启用 --resume-retries）。</p>
             </div>
             <div class="row wrap settings-engine-actions">
               <button class="mini" id="engineRecheckBtn" type="button">重新检测</button>
@@ -1333,9 +1333,9 @@
               <input id="engCustomPypi" type="text" placeholder="https://pypi.example.com/simple">
             </div>
             <div class="field">
-              <label for="engBasePython">基础 Python（用于创建 venv；留空自动探测 3.10–3.12，找不到则解压内置精简便携 Python 3.12，无需下载）</label>
+              <label for="engBasePython">基础 Python（用于创建 venv；留空自动探测 3.10–3.12，找不到则按需下载精简 Python 3.12）</label>
               <div class="row">
-                <input id="engBasePython" class="grow" type="text" placeholder="自动探测（设置里的 python.exe / PATH / Conda / 已解压的内置 Python）">
+                <input id="engBasePython" class="grow" type="text" placeholder="自动探测（设置里的 python.exe / PATH / Conda / 已解压的精简 Python）">
                 <button class="mini" id="engPickPythonBtn" type="button">浏览</button>
               </div>
             </div>
@@ -1412,7 +1412,7 @@
           <div class="kv" id="aboutInfo"></div>
           <div class="update-box" id="aboutUpdateBox">
             <div class="update-head">
-              <div class="update-title"><span>软件更新</span><span class="update-current"><span>当前版本</span> <span id="aboutUpdateCurrent" data-i18n-skip>2.8.1</span></span></div>
+              <div class="update-title"><span>软件更新</span><span class="update-current"><span>当前版本</span> <span id="aboutUpdateCurrent" data-i18n-skip>2.8.2</span></span></div>
               <div class="row wrap">
                 <button class="mini" id="aboutCheckUpdateBtn" type="button">检查更新</button>
                 <button class="mini primary" id="aboutInstallUpdateBtn" type="button" hidden>下载并更新</button>
