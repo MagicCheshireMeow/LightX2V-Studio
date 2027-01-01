@@ -37,8 +37,14 @@ pub struct DownloadJob {
     pub kind: String,
     pub title: String,
     pub repo: String,
-    /// huggingface | hf-mirror | modelscope
+    /// auto | huggingface | hf-mirror | modelscope
     pub source: String,
+    /// 自动探测时前端提供的 ModelScope 仓库（空表示暂无 / 不可用）
+    #[serde(default)]
+    pub ms_repo: String,
+    /// 自动探测解析出的实际下载源（huggingface | hf-mirror | modelscope），断点续传沿用
+    #[serde(default)]
+    pub resolved_source: String,
     pub target_dir: String,
     pub include: Vec<String>,
     /// queued | running | paused | interrupted | completed | failed
@@ -204,6 +210,8 @@ mod tests {
             title: "MiniMax-H3".to_string(),
             repo: "MiniMaxAI/MiniMax-H3".to_string(),
             source: "hf-mirror".to_string(),
+            ms_repo: String::new(),
+            resolved_source: String::new(),
             target_dir: "D:\\models\\MiniMax-H3".to_string(),
             include: vec![],
             status: status.to_string(),

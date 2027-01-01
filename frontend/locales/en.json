@@ -1228,5 +1228,19 @@
  "✔ 模型下载完成：{a}": "✔ Model download complete: {a}",
  "下载失败：{a} — {b}": "Download failed: {a} — {b}",
  "已暂停 / 取消排队，已下载部分保留；可随时继续下载": "Paused / removed from queue; downloaded data is kept and can be resumed anytime",
- "已暂停下载，已下载部分保留；可随时点击「继续下载」": "Download paused; downloaded data is kept; click Resume download anytime"
+ "已暂停下载，已下载部分保留；可随时点击「继续下载」": "Download paused; downloaded data is kept; click Resume download anytime",
+ "自动探测（默认）": "Auto-detect (default)",
+ "自动探测": "Auto-detect",
+ "自动探测 → {a}": "Auto-detect → {a}",
+ "下载源默认「自动探测」；下载命令与任务卡片按当前选择生成。Singularity V3 下载 BF16 后点「转换并生成缓存」即可直接使用。": "Download source defaults to Auto-detect; download commands and task cards follow the current selection. After downloading Singularity V3 BF16, click “Convert & build cache” to use it directly.",
+ "扫描模型根目录；模型下载通过外部 huggingface_hub / modelscope CLI 执行，不打包进本程序。下载源默认「自动探测」：按模型可用仓库与各源连通延迟自动选择 HuggingFace / hf-mirror / ModelScope；也可在左侧「模型库分区 › 下载源」手动指定。每项标注下载体积与建议预留空间；下载支持多任务并行与排队，并支持断点续传（可暂停后继续，退出后下次启动自动续传未完成任务）。Singularity V3 下载后可在顶部一键转换并生成 AdaLN 缓存。": "Scans the model root directory; model downloads run through the external huggingface_hub / modelscope CLI and are not bundled with this app. The download source defaults to Auto-detect: it picks HuggingFace / hf-mirror / ModelScope for each model based on available repositories and live connectivity latency; you can also choose manually under “Model Library Sections › Download source” on the left. Each entry shows download size and recommended free space; downloads support parallel tasks and queuing, plus resume (pause and continue, or auto-resume unfinished tasks on next launch). After downloading Singularity V3, use the one-click convert and AdaLN cache action at the top.",
+ "自动探测（默认）：开始下载或复制命令时，根据模型在 ModelScope 是否有官方仓库，并实时检测 HuggingFace / hf-mirror / ModelScope 的连通性与延迟，自动选择可用且更快的下载源；选定后对该任务锁定，断点续传沿用同一源。": "Auto-detect (default): when starting a download or copying a command, checks whether the model has an official ModelScope repo and probes HuggingFace / hf-mirror / ModelScope connectivity and latency, then picks an available, faster source; the choice is locked for that task and reused for resume.",
+ "hf-mirror 国内镜像：下载进程自动设置 HF_ENDPOINT=https://hf-mirror.com 加速 HuggingFace 仓库。下面命令为 cmd 写法；PowerShell 请先执行 $env:HF_ENDPOINT='https://hf-mirror.com'。": "hf-mirror China mirror: the download process sets HF_ENDPOINT=https://hf-mirror.com to speed up HuggingFace repos. The command below is for cmd; in PowerShell run $env:HF_ENDPOINT='https://hf-mirror.com' first.",
+ "ModelScope 魔搭（国内）：仅对在 ModelScope 上有官方仓库的模型可用（MiniMax-H3 基础模型仓库为 MiniMax/MiniMax-H3；lightx2v 蒸馏 / Turbo LoRA 与社区模型 Singularity V3 暂无 ModelScope 仓库，请切回自动探测、hf-mirror 或 HuggingFace）。": "ModelScope: only available for models with official ModelScope repos (MiniMax-H3 base repo is MiniMax/MiniMax-H3; lightx2v distills / Turbo LoRA and the community Singularity V3 model have no ModelScope repo — switch back to Auto-detect, hf-mirror or HuggingFace).",
+ "自动探测：开始下载或复制命令时，按模型与各源连通性在 HuggingFace / hf-mirror 镜像 / ModelScope 中选择": "Auto-detect: on download or copy-command, picks among HuggingFace / hf-mirror mirror / ModelScope based on the model and source connectivity",
+ "自动探测：开始下载或复制命令时，按模型与各源连通性在 HuggingFace / hf-mirror 镜像中选择": "Auto-detect: on download or copy-command, picks between HuggingFace / hf-mirror mirror based on the model and source connectivity",
+ "（该模型暂无 ModelScope 官方仓库：请切换到自动探测、hf-mirror 镜像或 HuggingFace）": "(This model has no official ModelScope repo: switch to Auto-detect, hf-mirror mirror or HuggingFace)",
+ "该模型暂无 ModelScope 官方仓库，请切换到自动探测、hf-mirror 镜像 / HuggingFace": "This model has no official ModelScope repo; switch to Auto-detect, hf-mirror mirror or HuggingFace",
+ "已按自动探测选择 {a} 并复制对应命令": "Auto-detect chose {a}; matching command copied",
+ "自动探测下载源失败：{a}": "Auto-detect download source failed: {a}"
 }

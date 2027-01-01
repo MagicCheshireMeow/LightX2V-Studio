@@ -1228,5 +1228,19 @@
  "✔ 模型下载完成：{a}": "✔ 模型下載完成：{a}",
  "下载失败：{a} — {b}": "下載失敗：{a} — {b}",
  "已暂停 / 取消排队，已下载部分保留；可随时继续下载": "已暫停 / 取消排隊，已下載部分保留；可隨時繼續下載",
- "已暂停下载，已下载部分保留；可随时点击「继续下载」": "已暫停下載，已下載部分保留；可隨時點擊「繼續下載」"
+ "已暂停下载，已下载部分保留；可随时点击「继续下载」": "已暫停下載，已下載部分保留；可隨時點擊「繼續下載」",
+ "自动探测（默认）": "自動探測（預設）",
+ "自动探测": "自動探測",
+ "自动探测 → {a}": "自動探測 → {a}",
+ "下载源默认「自动探测」；下载命令与任务卡片按当前选择生成。Singularity V3 下载 BF16 后点「转换并生成缓存」即可直接使用。": "下載源預設「自動探測」；下載命令與任務卡片按當前選擇生成。Singularity V3 下載 BF16 後點「轉換並生成緩存」即可直接使用。",
+ "扫描模型根目录；模型下载通过外部 huggingface_hub / modelscope CLI 执行，不打包进本程序。下载源默认「自动探测」：按模型可用仓库与各源连通延迟自动选择 HuggingFace / hf-mirror / ModelScope；也可在左侧「模型库分区 › 下载源」手动指定。每项标注下载体积与建议预留空间；下载支持多任务并行与排队，并支持断点续传（可暂停后继续，退出后下次启动自动续传未完成任务）。Singularity V3 下载后可在顶部一键转换并生成 AdaLN 缓存。": "掃描模型根目錄；模型下載通過外部 huggingface_hub / modelscope CLI 執行，不打包進本程式。下載源預設「自動探測」：按模型可用倉庫與各源連通延遲自動選擇 HuggingFace / hf-mirror / ModelScope；也可在左側「模型庫分區 › 下載源」手動指定。每項標註下載體積與建議預留空間；下載支援多任務並行與排隊，並支援斷點續傳（可暫停後繼續，退出後下次啟動自動續傳未完成任務）。Singularity V3 下載後可在頂部一鍵轉換並生成 AdaLN 緩存。",
+ "自动探测（默认）：开始下载或复制命令时，根据模型在 ModelScope 是否有官方仓库，并实时检测 HuggingFace / hf-mirror / ModelScope 的连通性与延迟，自动选择可用且更快的下载源；选定后对该任务锁定，断点续传沿用同一源。": "自動探測（預設）：開始下載或複製命令時，根據模型在 ModelScope 是否有官方倉庫，並實時檢測 HuggingFace / hf-mirror / ModelScope 的連通性與延遲，自動選擇可用且更快的下載源；選定後對該任務鎖定，斷點續傳沿用同一源。",
+ "hf-mirror 国内镜像：下载进程自动设置 HF_ENDPOINT=https://hf-mirror.com 加速 HuggingFace 仓库。下面命令为 cmd 写法；PowerShell 请先执行 $env:HF_ENDPOINT='https://hf-mirror.com'。": "hf-mirror 國內鏡像：下載進程自動設定 HF_ENDPOINT=https://hf-mirror.com 加速 HuggingFace 倉庫。下面命令為 cmd 寫法；PowerShell 請先執行 $env:HF_ENDPOINT='https://hf-mirror.com'。",
+ "ModelScope 魔搭（国内）：仅对在 ModelScope 上有官方仓库的模型可用（MiniMax-H3 基础模型仓库为 MiniMax/MiniMax-H3；lightx2v 蒸馏 / Turbo LoRA 与社区模型 Singularity V3 暂无 ModelScope 仓库，请切回自动探测、hf-mirror 或 HuggingFace）。": "ModelScope 魔搭（國內）：僅對在 ModelScope 上有官方倉庫的模型可用（MiniMax-H3 基礎模型倉庫為 MiniMax/MiniMax-H3；lightx2v 蒸餾 / Turbo LoRA 與社區模型 Singularity V3 暫無 ModelScope 倉庫，請切回自動探測、hf-mirror 或 HuggingFace）。",
+ "自动探测：开始下载或复制命令时，按模型与各源连通性在 HuggingFace / hf-mirror 镜像 / ModelScope 中选择": "自動探測：開始下載或複製命令時，按模型與各源連通性在 HuggingFace / hf-mirror 鏡像 / ModelScope 中選擇",
+ "自动探测：开始下载或复制命令时，按模型与各源连通性在 HuggingFace / hf-mirror 镜像中选择": "自動探測：開始下載或複製命令時，按模型與各源連通性在 HuggingFace / hf-mirror 鏡像中選擇",
+ "（该模型暂无 ModelScope 官方仓库：请切换到自动探测、hf-mirror 镜像或 HuggingFace）": "（該模型暫無 ModelScope 官方倉庫：請切換到自動探測、hf-mirror 鏡像或 HuggingFace）",
+ "该模型暂无 ModelScope 官方仓库，请切换到自动探测、hf-mirror 镜像 / HuggingFace": "該模型暫無 ModelScope 官方倉庫，請切換到自動探測、hf-mirror 鏡像 / HuggingFace",
+ "已按自动探测选择 {a} 并复制对应命令": "已按自動探測選擇 {a} 並複製對應命令",
+ "自动探测下载源失败：{a}": "自動探測下載源失敗：{a}"
 }

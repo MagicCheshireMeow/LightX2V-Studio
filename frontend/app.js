@@ -298,7 +298,7 @@
   ];
   const SINGULARITY_CATALOG_INDEX = Math.max(0, MODEL_CATALOG.findIndex((i) => i.hf === "DataifyResearch/Minimax-h3_Singularity_V3"));
 
-  const DL_SOURCE_LABEL = { huggingface: "HuggingFace", "hf-mirror": "hf-mirror 镜像", modelscope: "ModelScope" };
+  const DL_SOURCE_LABEL = { auto: "自动探测", huggingface: "HuggingFace", "hf-mirror": "hf-mirror 镜像", modelscope: "ModelScope" };
 
   // 表单字段 ↔ DOM id（refImagePaths 等为多行数组字段，单独处理）
   const TEXT_FIELDS = {
@@ -366,7 +366,7 @@
   let PREVIEW = null;
   let LAST_RESULT = null;
   let LAST_AUTO_CONFIG = "";
-  let DL_SOURCE = "hf-mirror";
+  let DL_SOURCE = "auto";
   // 2.6.0：模型下载任务（download-tasks.json 持久化）+ 模型目录可用空间
   let DL_JOBS = [];
   let DL_BUSY = false;
@@ -462,7 +462,7 @@
     CONFIG.env.runtimeDir = CONFIG.env.runtimeDir || "";
     CONFIG.ui.theme = CONFIG.ui.theme || "system";
     CONFIG.ui.page = CONFIG.ui.page || "generate";
-    if (!["huggingface", "hf-mirror", "modelscope"].includes(CONFIG.ui.dlSource)) CONFIG.ui.dlSource = "hf-mirror";
+    if (!["auto", "huggingface", "hf-mirror", "modelscope"].includes(CONFIG.ui.dlSource)) CONFIG.ui.dlSource = "auto";
     CONFIG.ui.shellMode = CONFIG.ui.shellMode === "workbench" ? "workbench" : "minimal";
     CONFIG.ui.minLevel = CONFIG.ui.minLevel === "pro" ? "pro" : "beginner";
     if (typeof CONFIG.ui.lang !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(CONFIG.ui.lang)) CONFIG.ui.lang = "zh-CN";
@@ -1822,27 +1822,52 @@
     }).catch((e) => { console.warn("scanModels failed", e); });
   }
 
+  function dlSourceName(src) {
+    const base = DL_SOURCE_LABEL[src] || src || "";
+    return (window.I18n && typeof window.I18n.t === "function") ? window.I18n.t(base) : base;
+  }
+  function autoSourceName(eff) {
+    const label = dlSourceName(eff);
+    return (window.I18n && typeof window.I18n.t === "function")
+      ? window.I18n.t("自动探测 → {a}", { a: label })
+      : `自动探测 → ${label}`;
+  }
   function markDlSource() {
-    document.querySelectorAll("#dlSourceSeg button[data-source]").forEach((b) => {
-      const on = b.dataset.source === DL_SOURCE;
+    document.querySelectorAll("#ctxDlSource [data-ctx-dlsource]").forEach((b) => {
+      const on = b.dataset.ctxDlsource === DL_SOURCE;
       b.classList.toggle("active", on);
-      b.setAttribute("aria-checked", String(on));
+      b.setAttribute("aria-pressed", String(on));
     });
-    document.querySelectorAll("#ctxDlSource [data-ctx-dlsource]").forEach((b) => b.classList.toggle("active", b.dataset.ctxDlsource === DL_SOURCE));
     updateDlSourceHint();
+  }
+  function setDlSource(source) {
+    if (!["auto", "huggingface", "hf-mirror", "modelscope"].includes(source)) return;
+    DL_SOURCE = source;
+    if (CONFIG) {
+      CONFIG.ui = CONFIG.ui || {};
+      CONFIG.ui.dlSource = DL_SOURCE;
+      scheduleSave();
+    }
+    markDlSource();
+    renderCatalog();
+    if (currentPage === "models") renderCtxModels();
   }
   function updateDlSourceHint() {
     const el = $("dlSourceHint");
     if (!el) return;
     const map = {
+      auto: "自动探测（默认）：开始下载或复制命令时，根据模型在 ModelScope 是否有官方仓库，并实时检测 HuggingFace / hf-mirror / ModelScope 的连通性与延迟，自动选择可用且更快的下载源；选定后对该任务锁定，断点续传沿用同一源。",
       huggingface: "HuggingFace 官方源（huggingface.co）：海外网络或已配置代理时使用。",
-      "hf-mirror": "hf-mirror 国内镜像（推荐）：下载进程自动设置 HF_ENDPOINT=https://hf-mirror.com 加速 HuggingFace 仓库。下面命令为 cmd 写法；PowerShell 请先执行 $env:HF_ENDPOINT='https://hf-mirror.com'。",
-      modelscope: "ModelScope 魔搭（国内）：仅对在 ModelScope 上有官方仓库的模型可用（MiniMax-H3 基础模型仓库为 MiniMax/MiniMax-H3；lightx2v 蒸馏 / Turbo LoRA 与社区模型 Singularity V3 暂无 ModelScope 仓库，请切回 hf-mirror 或 HuggingFace）。"
+      "hf-mirror": "hf-mirror 国内镜像：下载进程自动设置 HF_ENDPOINT=https://hf-mirror.com 加速 HuggingFace 仓库。下面命令为 cmd 写法；PowerShell 请先执行 $env:HF_ENDPOINT='https://hf-mirror.com'。",
+      modelscope: "ModelScope 魔搭（国内）：仅对在 ModelScope 上有官方仓库的模型可用（MiniMax-H3 基础模型仓库为 MiniMax/MiniMax-H3；lightx2v 蒸馏 / Turbo LoRA 与社区模型 Singularity V3 暂无 ModelScope 仓库，请切回自动探测、hf-mirror 或 HuggingFace）。"
     };
     el.textContent = map[DL_SOURCE] || "";
   }
+  function catalogMsRepo(item) {
+    return item.ms === null ? "" : (item.ms || item.hf);
+  }
   function catalogRepo(item) {
-    if (DL_SOURCE === "modelscope") return item.ms === null ? "" : (item.ms || item.hf);
+    if (DL_SOURCE === "modelscope") return catalogMsRepo(item);
     return item.hf;
   }
 
@@ -1850,20 +1875,29 @@
     return item.folder + (item.subdir ? "\\" + item.subdir : "");
   }
 
-  function catalogCommand(item) {
+  function buildCatalogCommand(item, source, repo) {
     const py = (ENV && ENV.python && ENV.python.resolved) || "python";
     const modelsDir = CONFIG.env.modelsDir || "<模型根目录>";
     const target = joinWin(modelsDir, catalogRelDir(item));
-    const repo = catalogRepo(item);
-    if (!repo) return "（该模型暂无 ModelScope 官方仓库：请切换到 hf-mirror 镜像或 HuggingFace）";
-    if (DL_SOURCE === "modelscope") {
+    if (!repo) return "（该模型暂无 ModelScope 官方仓库：请切换到自动探测、hf-mirror 镜像或 HuggingFace）";
+    if (source === "modelscope") {
       return `"${py}" -m modelscope.cli.cli download --model ${repo} --local_dir "${target}"`;
     }
     const inc = item.include ? ` --include "${item.include}"` : "";
-    if (DL_SOURCE === "hf-mirror") {
+    if (source === "hf-mirror") {
       return `set HF_ENDPOINT=https://hf-mirror.com && "${py}" -m huggingface_hub.cli.hf download --format human ${repo}${inc} --local-dir "${target}"`;
     }
     return `"${py}" -m huggingface_hub.cli.hf download --format human ${repo}${inc} --local-dir "${target}"`;
+  }
+
+  function catalogCommand(item) {
+    if (DL_SOURCE === "auto") {
+      const canMs = !!catalogMsRepo(item) && !item.include;
+      return canMs
+        ? "自动探测：开始下载或复制命令时，按模型与各源连通性在 HuggingFace / hf-mirror 镜像 / ModelScope 中选择"
+        : "自动探测：开始下载或复制命令时，按模型与各源连通性在 HuggingFace / hf-mirror 镜像中选择";
+    }
+    return buildCatalogCommand(item, DL_SOURCE, catalogRepo(item));
   }
 
   function fmtGb(v) {
@@ -1904,6 +1938,24 @@
 
   function dlJobPct(job) {
     return Math.max(0, Math.min(100, Math.round(Number(job && job.progress) || 0)));
+  }
+
+  function dlJobSourceLabel(job) {
+    if (!job) return "";
+    const src = String(job.source || "").trim().toLowerCase();
+    const resolved = String(job.resolvedSource || job.resolved_source || "").trim().toLowerCase();
+    if (src === "auto") {
+      const eff = resolved && resolved !== "auto" ? autoSourceName(resolved) : "";
+      return eff || dlSourceName("auto");
+    }
+    return dlSourceName(src);
+  }
+  function dlJobRepo(job) {
+    if (!job) return "";
+    const src = String(job.source || "").trim().toLowerCase();
+    const resolved = String(job.resolvedSource || job.resolved_source || "").trim().toLowerCase();
+    if ((resolved === "modelscope" || src === "modelscope") && job.msRepo) return job.msRepo;
+    return job.repo || "";
   }
 
   function syncDlConcurrencyUI() {
@@ -1977,13 +2029,13 @@
         return `<div class="dl-job ${esc(st)}" data-job-id="${esc(j.id)}" data-status="${esc(st)}">
           <div class="dl-job-head">
             <span class="dl-job-title" title="${esc(j.title || j.repo || "")}">${esc(j.title || j.repo || "模型下载")}</span>
-            <span class="dl-job-src">${esc(DL_SOURCE_LABEL[j.source] || j.source || "")}</span>
+            <span class="dl-job-src">${esc(dlJobSourceLabel(j))}</span>
             <span class="cat-dl-status ${esc(st)}">${esc(stLabel)}${st === "queued" ? " · 等待空闲" : ""}</span>
             <span class="dl-job-pct">${pct}%</span>
             <span class="dl-job-actions">${btns.join("")}</span>
           </div>
           <div class="cat-dl-bar ${barCls}"><i style="width:${pct}%"></i></div>
-          <div class="dl-job-meta"><span class="dl-job-repo" title="${esc(j.repo || "")}">${esc(j.repo || "")}</span><span class="dl-job-detail" title="${esc(detail)}">${esc(detail || (st === "queued" ? "等待并发槽位…" : ""))}</span></div>
+          <div class="dl-job-meta"><span class="dl-job-repo" title="${esc(dlJobRepo(j))}">${esc(dlJobRepo(j))}</span><span class="dl-job-detail" title="${esc(detail)}">${esc(detail || (st === "queued" ? "等待并发槽位…" : ""))}</span></div>
         </div>`;
       }).join("");
     }
@@ -2147,11 +2199,34 @@
     });
   }
 
+  async function copyCatalogCommand(item, idx) {
+    if (DL_SOURCE !== "auto") {
+      copyText(buildCatalogCommand(item, DL_SOURCE, catalogRepo(item)));
+      return;
+    }
+    try {
+      const res = await invoke("previewDownloadSource", {
+        repo: item.hf,
+        msRepo: catalogMsRepo(item),
+        include: item.include ? [item.include] : []
+      });
+      const source = (res && res.source) || "hf-mirror";
+      const repo = (res && res.repo) || item.hf;
+      const cmd = buildCatalogCommand(item, source, repo);
+      const el = document.querySelector(`.cat-cmd[data-cmd-idx="${idx}"]`);
+      if (el) el.textContent = cmd;
+      await copyText(cmd);
+      toast(`已按自动探测选择 ${dlSourceName(source)} 并复制对应命令`);
+    } catch (e) {
+      toast("自动探测下载源失败：" + String(e), true);
+    }
+  }
+
   async function startModelDownload(item) {
     if (DL_BUSY) return;
-    const repo = catalogRepo(item);
+    const repo = DL_SOURCE === "modelscope" ? catalogRepo(item) : item.hf;
     if (!repo) {
-      toast("该模型暂无 ModelScope 官方仓库，请切换到 hf-mirror 镜像 / HuggingFace", true);
+      toast("该模型暂无 ModelScope 官方仓库，请切换到自动探测、hf-mirror 镜像 / HuggingFace", true);
       return;
     }
     if (!CONFIG.env.modelsDir) {
@@ -2182,16 +2257,18 @@
     const include = item.include ? [item.include] : [];
     DL_BUSY = true;
     try {
-      await invoke("startDownload", { repo, source: DL_SOURCE, targetDir: target, include, title: item.name });
+      const chosen = await invoke("startDownload", { repo, source: DL_SOURCE, msRepo: catalogMsRepo(item), targetDir: target, include, title: item.name });
       await refreshDownloadJobs();
       const fresh = modelDownloadJob(item);
+      const effSource = (typeof chosen === "string" && chosen) ? chosen : (DL_SOURCE === "auto" ? "auto" : DL_SOURCE);
+      const srcName = (DL_SOURCE === "auto" && effSource !== "auto") ? autoSourceName(effSource) : dlSourceName(effSource);
       if (fresh && fresh.status === "queued") {
         toast(`已加入下载队列：${item.name}（并行上限 ${DL_CONCURRENCY}，有空位后自动开始）`);
       } else if (job && job.status && job.status !== "completed") {
         const pct = Math.max(0, Math.min(99, Number(job.progress) || 0));
-        toast(`已继续下载 ${item.name}（从 ${pct}% 断点续传，${DL_SOURCE_LABEL[DL_SOURCE] || DL_SOURCE}）`);
+        toast(`已继续下载 ${item.name}（从 ${pct}% 断点续传，${srcName}）`);
       } else {
-        toast(`已开始下载 ${item.name}（${DL_SOURCE_LABEL[DL_SOURCE] || DL_SOURCE}；支持暂停与断点续传）`);
+        toast(`已开始下载 ${item.name}（${srcName}；支持暂停与断点续传）`);
       }
     } catch (e) {
       toast("下载启动失败：" + String(e), true);
@@ -5580,18 +5657,6 @@
         try { await invoke("openPath", { path }); } catch (e) { toast(String(e), true); }
       }
     });
-    $("dlSourceSeg").addEventListener("click", (ev) => {
-      const btn = ev.target.closest("button[data-source]");
-      if (!btn) return;
-      DL_SOURCE = btn.dataset.source;
-      if (CONFIG) {
-        CONFIG.ui = CONFIG.ui || {};
-        CONFIG.ui.dlSource = DL_SOURCE;
-        scheduleSave();
-      }
-      markDlSource();
-      renderCatalog();
-    });
     if ($("dlConcurrencySel")) {
       $("dlConcurrencySel").addEventListener("change", async () => {
         const v = Math.max(1, Math.min(6, Math.round(Number($("dlConcurrencySel").value) || 3)));
@@ -5630,7 +5695,7 @@
       if (cat === "pause") { pauseModelDownload(btn.dataset.id); return; }
       const item = MODEL_CATALOG[Number(btn.dataset.idx)];
       if (!item) return;
-      if (cat === "copy") copyText(catalogCommand(item));
+      if (cat === "copy") copyCatalogCommand(item, btn.dataset.idx);
       else if (cat === "dl") startModelDownload(item);
       else if (cat === "prep") await startSingularityPrep(false);
       else if (cat === "force") await startSingularityPrep(true);
@@ -5990,11 +6055,7 @@
       const bGo = t.closest("[data-goto-page]");
       if (bGo) { switchPage(bGo.dataset.gotoPage); return; }
       const bDl = t.closest("[data-ctx-dlsource]");
-      if (bDl) {
-        const btn = document.querySelector(`#dlSourceSeg button[data-source="${bDl.dataset.ctxDlsource}"]`);
-        if (btn) btn.click();
-        return;
-      }
+      if (bDl) { setDlSource(bDl.dataset.ctxDlsource); return; }
       const bScroll = t.closest("[data-ctx-scroll]");
       if (bScroll) { scrollCtxTarget(bScroll.dataset.ctxScroll); return; }
       const bAct = t.closest("[data-ctx-act]");

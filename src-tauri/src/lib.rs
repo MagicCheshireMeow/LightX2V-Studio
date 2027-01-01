@@ -2,6 +2,7 @@ mod backend;
 mod command;
 mod config;
 mod constants;
+mod dl_source;
 mod downloads;
 mod engine;
 mod hardware;
@@ -391,11 +392,12 @@ async fn get_task_log(task_id: String, state: State<'_, AppState>) -> Result<Str
 async fn start_download(
     repo: String,
     source: String,
+    ms_repo: Option<String>,
     target_dir: String,
     include: Option<Vec<String>>,
     title: Option<String>,
     state: State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let env = {
         state
             .config
@@ -412,11 +414,21 @@ async fn start_download(
             &env.lightx2v_dir,
             &repo,
             &source,
+            ms_repo.as_deref().unwrap_or(""),
             &target_dir,
             &include.unwrap_or_default(),
             title.as_deref(),
         )
         .await
+}
+
+#[tauri::command(rename = "previewDownloadSource")]
+async fn preview_download_source(
+    repo: String,
+    ms_repo: Option<String>,
+    include: Option<Vec<String>>,
+) -> Result<dl_source::ResolvedSource, String> {
+    Ok(dl_source::resolve_source(&repo, ms_repo.as_deref().unwrap_or(""), &include.unwrap_or_default()).await)
 }
 
 #[tauri::command(rename = "downloadJobs")]
@@ -857,6 +869,7 @@ pub fn run() {
             get_run_state,
             get_task_log,
             start_download,
+            preview_download_source,
             download_jobs,
             pause_download,
             resume_download,

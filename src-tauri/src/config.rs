@@ -80,8 +80,11 @@ pub struct UiConfig {
     pub theme: String,
     /// 最近停留的页面。
     pub page: String,
-    /// 模型下载源：huggingface | hf-mirror | modelscope
+    /// 模型下载源：auto（自动探测，默认）| huggingface | hf-mirror | modelscope
     pub dl_source: String,
+    /// 2.9.2：旧版默认 hf-mirror 的一次性迁移标记（迁移后用户手动切回 hf-mirror 不再被覆盖）
+    #[serde(default)]
+    pub dl_source_migrated: bool,
     /// 2.0 界面模式：minimal（极简）| workbench（工作台）
     pub shell_mode: String,
     /// 2.0 资产中心最近停留的分类：works | refs | prompts | models
@@ -116,7 +119,8 @@ impl Default for UiConfig {
         Self {
             theme: "system".to_string(),
             page: "generate".to_string(),
-            dl_source: "hf-mirror".to_string(),
+            dl_source: "auto".to_string(),
+            dl_source_migrated: false,
             shell_mode: "minimal".to_string(),
             asset_tab: "works".to_string(),
             lang: default_lang(),
@@ -453,8 +457,15 @@ fn normalize(cfg: &mut Config) {
     ) {
         ui.page = "generate".to_string();
     }
-    if !matches!(ui.dl_source.as_str(), "huggingface" | "hf-mirror" | "modelscope") {
-        ui.dl_source = "hf-mirror".to_string();
+    if !matches!(ui.dl_source.as_str(), "auto" | "huggingface" | "hf-mirror" | "modelscope") {
+        ui.dl_source = "auto".to_string();
+    }
+    if !ui.dl_source_migrated {
+        // 旧版本默认保存 hf-mirror：升级到 2.9.2 时把旧默认迁移为自动探测；显式选择的其他源保留。
+        if ui.dl_source == "hf-mirror" {
+            ui.dl_source = "auto".to_string();
+        }
+        ui.dl_source_migrated = true;
     }
     if !matches!(ui.shell_mode.as_str(), "minimal" | "workbench") {
         ui.shell_mode = "minimal".to_string();
@@ -687,7 +698,7 @@ mod tests {
         assert_eq!(cfg.env.cli_mode, "auto");
         assert_eq!(cfg.env.device_backend, "auto");
         assert_eq!(cfg.ui.theme, "system");
-        assert_eq!(cfg.ui.dl_source, "hf-mirror");
+        assert_eq!(cfg.ui.dl_source, "auto");
         assert!(!cfg.env.output_dir.is_empty());
         assert!(cfg.env.engine_dir.ends_with("LightX2V"));
         assert!(cfg.env.runtime_dir.ends_with("runtime"));
@@ -702,6 +713,25 @@ mod tests {
         normalize(&mut cfg);
         assert_eq!(cfg.install.torch_cuda, "xpu");
         assert_eq!(cfg.env.device_backend, "xpu");
+    }
+
+    #[test]
+    fn legacy_hf_mirror_default_migrates_to_auto_once() {
+        let mut cfg: Config = toml::from_str("[ui]\ndlSource = \"hf-mirror\"\n").unwrap();
+        assert_eq!(cfg.ui.dl_source, "hf-mirror");
+        assert!(!cfg.ui.dl_source_migrated);
+        normalize(&mut cfg);
+        assert_eq!(cfg.ui.dl_source, "auto");
+        assert!(cfg.ui.dl_source_migrated);
+        // 迁移后用户显式切回 hf-mirror 不再被覆盖
+        cfg.ui.dl_source = "hf-mirror".into();
+        normalize(&mut cfg);
+        assert_eq!(cfg.ui.dl_source, "hf-mirror");
+        // 显式选择其他源在迁移时保留
+        let mut other: Config = toml::from_str("[ui]\ndlSource = \"modelscope\"\n").unwrap();
+        normalize(&mut other);
+        assert_eq!(other.ui.dl_source, "modelscope");
+        assert!(other.ui.dl_source_migrated);
     }
 
     #[test]
@@ -785,7 +815,7 @@ mod tests {
         assert!(cfg.generate.loras.is_empty());
         assert!(cfg.generate.ref_image_paths.is_empty());
         assert_eq!(cfg.install.engine_source, "ghproxy");
-        assert_eq!(cfg.ui.dl_source, "hf-mirror");
+        assert_eq!(cfg.ui.dl_source, "auto");
         assert_eq!(cfg.ui.shell_mode, "minimal");
         assert_eq!(cfg.ui.asset_tab, "works");
         assert!(cfg.library.refs.is_empty());

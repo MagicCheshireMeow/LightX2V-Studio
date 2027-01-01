@@ -321,16 +321,17 @@
         </div>
         <div class="ctx-cap">下载源</div>
         <div class="ctx-links" id="ctxDlSource">
-          <button type="button" class="ctx-link" data-ctx-dlsource="huggingface">HuggingFace</button>
-          <button type="button" class="ctx-link" data-ctx-dlsource="hf-mirror">hf-mirror 镜像</button>
-          <button type="button" class="ctx-link" data-ctx-dlsource="modelscope">ModelScope</button>
+          <button type="button" class="ctx-link active" data-ctx-dlsource="auto" aria-pressed="true">自动探测（默认）</button>
+          <button type="button" class="ctx-link" data-ctx-dlsource="huggingface" aria-pressed="false">HuggingFace</button>
+          <button type="button" class="ctx-link" data-ctx-dlsource="hf-mirror" aria-pressed="false">hf-mirror 镜像</button>
+          <button type="button" class="ctx-link" data-ctx-dlsource="modelscope" aria-pressed="false">ModelScope</button>
         </div>
         <div class="ctx-cap">快捷操作</div>
         <div class="ctx-links">
           <button type="button" class="ctx-link" data-ctx-act="models-rescan">重新扫描</button>
           <button type="button" class="ctx-link" data-ctx-act="models-open-dir">打开模型目录</button>
         </div>
-        <p class="ctx-note">下载命令按当前下载源生成；Singularity V3 下载 BF16 后点「转换并生成缓存」即可直接使用。</p>
+        <p class="ctx-note">下载源默认「自动探测」；下载命令与任务卡片按当前选择生成。Singularity V3 下载 BF16 后点「转换并生成缓存」即可直接使用。</p>
       </div>
 
       <!-- 技能 -->
@@ -1036,7 +1037,7 @@
         <div class="page-head">
           <div>
             <h1>模型库</h1>
-            <p class="hint">扫描模型根目录；模型下载通过外部 huggingface_hub / modelscope CLI 执行，不打包进本程序。下载源三选一：HuggingFace / hf-mirror 国内镜像 / ModelScope。每项标注下载体积与建议预留空间；下载支持断点续传（可暂停后继续，退出后下次启动自动续传未完成任务）。Singularity V3 下载后可在顶部一键转换并生成 AdaLN 缓存。</p>
+            <p class="hint">扫描模型根目录；模型下载通过外部 huggingface_hub / modelscope CLI 执行，不打包进本程序。下载源默认「自动探测」：按模型可用仓库与各源连通延迟自动选择 HuggingFace / hf-mirror / ModelScope；也可在左侧「模型库分区 › 下载源」手动指定。每项标注下载体积与建议预留空间；下载支持多任务并行与排队，并支持断点续传（可暂停后继续，退出后下次启动自动续传未完成任务）。Singularity V3 下载后可在顶部一键转换并生成 AdaLN 缓存。</p>
           </div>
           <div class="row">
             <button class="mini" id="modelsRescanBtn" type="button">重新扫描</button>
@@ -1076,12 +1077,6 @@
           <div class="row card-head">
             <h2>推荐模型（官方仓库）</h2>
             <span class="hint mono" id="modelsDiskInfo">—</span>
-            <span class="hint">下载源：</span>
-            <div class="seg" id="dlSourceSeg" role="radiogroup" aria-label="模型下载源">
-              <button type="button" class="mini" data-source="huggingface" role="radio" aria-checked="false">HuggingFace</button>
-              <button type="button" class="mini active" data-source="hf-mirror" role="radio" aria-checked="true">hf-mirror 镜像</button>
-              <button type="button" class="mini" data-source="modelscope" role="radio" aria-checked="false">ModelScope</button>
-            </div>
           </div>
           <div class="hint" id="dlSourceHint" style="margin:-4px 0 10px">—</div>
           <div class="catalog" id="modelCatalog"></div>

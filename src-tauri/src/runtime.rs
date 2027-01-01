@@ -12,6 +12,7 @@ use tokio::process::Command;
 
 use crate::command::{self, EnvVar, GenerationRequest};
 use crate::constants;
+use crate::dl_source;
 use crate::downloads::{self, DownloadJob};
 use crate::log;
 use crate::prep;
@@ -1177,7 +1178,37 @@ impl Runtime {
             self.spawn_schedule_downloads();
             return;
         }
-        let source_norm = job.source.trim().to_lowercase();
+        let requested_norm = dl_source::normalize_source(&job.source);
+        let mut resolved_now: Option<dl_source::ResolvedSource> = None;
+        let source_norm = if requested_norm == dl_source::SOURCE_AUTO {
+            let cached = job.resolved_source.trim().to_lowercase();
+            if cached != dl_source::SOURCE_AUTO && dl_source::is_valid_source(&cached) {
+                cached
+            } else {
+                let resolved = dl_source::resolve_source(&job.repo, &job.ms_repo, &job.include).await;
+                let src = resolved.source.clone();
+                resolved_now = Some(resolved);
+                src
+            }
+        } else {
+            requested_norm.clone()
+        };
+        if let Some(resolved) = resolved_now {
+            let snap = {
+                let mut inner = self.inner.lock().await;
+                if let Some(j) = inner.downloads.iter_mut().find(|j| j.id == id) {
+                    j.resolved_source = resolved.source.clone();
+                    j.updated_at = now_ms();
+                }
+                self.persist_downloads(&inner.downloads);
+                inner.downloads.clone()
+            };
+            self.emit_downloads(&snap);
+            log::app_log(&format!(
+                "downloads: auto source id={} repo={} -> {}（{}）",
+                id, job.repo, resolved.source, resolved.reason
+            ));
+        }
         let hf_cli = if source_norm == "modelscope" {
             ""
         } else {
@@ -1213,7 +1244,12 @@ impl Runtime {
             self.spawn_schedule_downloads();
             return;
         }
-        let (args, _display_name) = build_download_command(&job.repo, &source_norm, &job.target_dir, &job.include, hf_cli);
+        let effective_repo = if source_norm == dl_source::SOURCE_MODELSCOPE && !job.ms_repo.trim().is_empty() {
+            job.ms_repo.trim().to_string()
+        } else {
+            job.repo.clone()
+        };
+        let (args, _display_name) = build_download_command(&effective_repo, &source_norm, &job.target_dir, &job.include, hf_cli);
         let _ = fs::create_dir_all(&job.target_dir);
         let log_file = constants::logs_dir().join(format!("run-{}.log", safe_id(id)));
         let mut envs: Vec<EnvVar> = Vec::new();
@@ -1242,14 +1278,19 @@ impl Runtime {
         } else {
             format!("\n[LightX2V Studio] 仅下载: {}", job.include.join(", "))
         };
+        let source_note = if requested_norm == dl_source::SOURCE_AUTO {
+            format!("auto→{}", source_norm)
+        } else {
+            source_norm.clone()
+        };
         let header = format!(
             "[LightX2V Studio] {} | {} | {} | {}（{}）\n[LightX2V Studio] 仓库: {} | 目标: {}{}\n[LightX2V Studio] 命令: {}",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             phase,
             job.title,
             job.repo,
-            source_norm,
-            job.repo,
+            source_note,
+            effective_repo,
             job.target_dir,
             include_note,
             display
@@ -1448,6 +1489,7 @@ impl Runtime {
 
     /// 启动模型下载（加入下载队列；有空闲槽位立即开始，否则排队）。
     /// 2.10.0：多个模型下载可并行（默认 3 个，可在模型库「同时下载」调整），与推理 / 准备互不阻塞；
+    /// 2.9.2：source=auto 时在入队前按模型仓库与各源连通性解析实际源并锁定（断点续传沿用同一源）；
     /// 同一仓库 / 源 / 目录 / include 的未完成任务（暂停 / 中断 / 失败 / 已完成）会复用并断点续传。
     pub async fn start_download(
         self: &Arc<Self>,
@@ -1455,10 +1497,11 @@ impl Runtime {
         lx_dir: &str,
         repo: &str,
         source: &str,
+        ms_repo: &str,
         target_dir: &str,
         include: &[String],
         title: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let repo = repo.trim();
         if repo.is_empty() {
             return Err("仓库名不能为空".to_string());
@@ -1472,29 +1515,64 @@ impl Runtime {
             return Err("未找到 Python 解释器：请先在「环境与设置」中配置 LightX2V 环境".to_string());
         }
         self.set_resume_ctx(py.to_string(), lx_dir.to_string());
-        let source_norm = source.trim().to_lowercase();
+        let source_norm = dl_source::normalize_source(source);
+        let ms_repo_clean = ms_repo.trim().to_string();
         let includes: Vec<String> = include
             .iter()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
         let title_clean = title.unwrap_or("").trim().to_string();
+        let matches_job = |j: &DownloadJob| {
+            j.kind == "model"
+                && j.repo == repo
+                && j.source.trim().to_lowercase() == source_norm
+                && j.target_dir == target_dir
+                && j.include
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    == includes
+        };
+        // 自动探测：只有全新 / 重下（无进度或已完成）才重新探测；暂停 / 中断 / 失败续传沿用已锁定源，
+        // 避免在 HuggingFace 与 ModelScope 的缓存格式之间切换导致断点失效。
+        let existing_snapshot = {
+            let inner = self.inner.lock().await;
+            inner
+                .downloads
+                .iter()
+                .find(|j| matches_job(j))
+                .map(|j| (j.status.clone(), j.progress, j.resolved_source.clone()))
+        };
+        let mut auto_resolved: Option<dl_source::ResolvedSource> = None;
+        let chosen_source = if source_norm == dl_source::SOURCE_AUTO {
+            let reuse = existing_snapshot.as_ref().and_then(|(st, progress, resolved)| {
+                let cached = resolved.trim().to_lowercase();
+                let resumable = *st != downloads::STATUS_COMPLETED && *progress > 0 && *progress < 100;
+                if resumable && cached != dl_source::SOURCE_AUTO && dl_source::is_valid_source(&cached) {
+                    Some(cached)
+                } else {
+                    None
+                }
+            });
+            match reuse {
+                Some(cached) => cached,
+                None => {
+                    let resolved = dl_source::resolve_source(repo, &ms_repo_clean, &includes).await;
+                    let chosen = resolved.source.clone();
+                    auto_resolved = Some(resolved);
+                    chosen
+                }
+            }
+        } else {
+            source_norm.clone()
+        };
         let job_id: String;
         let snap: Vec<DownloadJob>;
         {
             let mut inner = self.inner.lock().await;
-            let existing = inner.downloads.iter().position(|j| {
-                j.kind == "model"
-                    && j.repo == repo
-                    && j.source.trim().to_lowercase() == source_norm
-                    && j.target_dir == target_dir
-                    && j.include
-                        .iter()
-                        .map(|s| s.trim())
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        == includes
-            });
+            let existing = inner.downloads.iter().position(|j| matches_job(j));
             let now = now_ms();
             if let Some(idx) = existing {
                 let st = inner.downloads[idx].status.clone();
@@ -1508,6 +1586,12 @@ impl Runtime {
                 job.task_id = job.id.clone();
                 job.status = downloads::STATUS_QUEUED.to_string();
                 job.error.clear();
+                if source_norm == dl_source::SOURCE_AUTO {
+                    job.resolved_source = chosen_source.clone();
+                }
+                if !ms_repo_clean.is_empty() {
+                    job.ms_repo = ms_repo_clean.clone();
+                }
                 if job.progress >= 100 {
                     job.progress = 0;
                     job.detail = "已加入下载队列，等待开始下载…".to_string();
@@ -1528,6 +1612,8 @@ impl Runtime {
                     title: if title_clean.is_empty() { repo.to_string() } else { title_clean.clone() },
                     repo: repo.to_string(),
                     source: source_norm.clone(),
+                    ms_repo: ms_repo_clean.clone(),
+                    resolved_source: if source_norm == dl_source::SOURCE_AUTO { chosen_source.clone() } else { String::new() },
                     target_dir: target_dir.to_string(),
                     include: includes.clone(),
                     status: downloads::STATUS_QUEUED.to_string(),
@@ -1553,12 +1639,18 @@ impl Runtime {
             snap = inner.downloads.clone();
         }
         self.emit_downloads(&snap);
+        if let Some(resolved) = &auto_resolved {
+            log::app_log(&format!(
+                "downloads: auto resolved id={} repo={} ms_repo={} -> {}（{}）",
+                job_id, repo, ms_repo_clean, resolved.source, resolved.reason
+            ));
+        }
         log::app_log(&format!(
-            "downloads: enqueue id={} repo={} source={} target={} python={}",
-            job_id, repo, source_norm, target_dir, py
+            "downloads: enqueue id={} repo={} source={} resolved={} target={} python={}",
+            job_id, repo, source_norm, chosen_source, target_dir, py
         ));
         self.schedule_downloads().await;
-        Ok(())
+        Ok(chosen_source)
     }
 
 /// 启动 Singularity V3 一键准备（转换原生格式 + 生成 AdaLN 缓存，与推理/下载互斥）。
