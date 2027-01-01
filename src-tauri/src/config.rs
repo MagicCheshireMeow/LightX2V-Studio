@@ -97,7 +97,7 @@ pub struct UiConfig {
     /// 2.2 极简模式档位：beginner（新手，只留出片必需项）| pro（专业，展开全部参数）
     #[serde(default = "default_min_level")]
     pub min_level: String,
-    /// 2.10.0 模型下载并发上限（1..=6，默认 3；超出的下载任务排队等待）
+    /// 2.9.2 模型下载并发上限（1..=6，默认 3；超出的下载任务排队等待）
     #[serde(default = "default_dl_concurrency")]
     pub dl_concurrency: u32,
 }

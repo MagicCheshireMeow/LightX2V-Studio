@@ -795,7 +795,7 @@
  "：T2V / I2V / FLF2V / S2V / T2I / I2I，或第二行的 MiniMax-H3 音视频任务（T2AV / I2AV / L2AV / FL2AV / REF2AV）。模型实现、config_json 会自动建议；填写提示词与参数，需要 LoRA 时在「LoRA 加速与风格」里添加（或从模型目录快速选择），检查命令预览后点「开始生成」或「加入队列」。": "：T2V / I2V / FLF2V / S2V / T2I / I2I，或第二行的 MiniMax-H3 音影片任務（T2AV / I2AV / L2AV / FL2AV / REF2AV）。模型實現、config_json 會自動建議；填寫提示詞與參數，需要 LoRA 時在「LoRA 加速與風格」裡添加（或從模型目錄快速選擇），檢查命令預覽後點「開始生成」或「加入佇列」。",
  "：「技能」页内置示例（Wan 文生视频、MiniMax-H3 文生 / 参考生音视频、MiniMax-H3 Singularity V3 参考生音视频、Qwen-Image 海报），点「套用到创作台」一键填好全部参数；工作台上下文列「快捷配方」也可一键套用。": "：「技能」頁內置示例（Wan 文生影片、MiniMax-H3 文生 / 參考生音影片、MiniMax-H3 Singularity V3 參考生音影片、Qwen-Image 海報），點「套用到創作臺」一鍵填好全部參數；工作檯上下文列「快捷配方」也可一鍵套用。",
  "：「资产中心」集中管理": "：「資產中心」集中管理",
- "：下载源可选 HuggingFace /": "：下載源可選 HuggingFace /",
+ "：下载源默认为自动探测，也可选 HuggingFace /": "：下載源預設為自動探測，也可選 HuggingFace /",
  "：安装成功后会自动指向；也可在「环境与设置」手动填写": "：安裝成功後會自動指向；也可在「環境與設定」手動填寫",
  "：左侧导轨底部偏好区可随时切换": "：左側導軌底部偏好區可隨時切換",
  "；复制 / 执行命令或点「开始下载」，完成后「重新扫描」。": "；複製 / 執行命令或點「開始下載」，完成後「重新掃描」。",
@@ -1242,5 +1242,6 @@
  "（该模型暂无 ModelScope 官方仓库：请切换到自动探测、hf-mirror 镜像或 HuggingFace）": "（該模型暫無 ModelScope 官方倉庫：請切換到自動探測、hf-mirror 鏡像或 HuggingFace）",
  "该模型暂无 ModelScope 官方仓库，请切换到自动探测、hf-mirror 镜像 / HuggingFace": "該模型暫無 ModelScope 官方倉庫，請切換到自動探測、hf-mirror 鏡像 / HuggingFace",
  "已按自动探测选择 {a} 并复制对应命令": "已按自動探測選擇 {a} 並複製對應命令",
- "自动探测下载源失败：{a}": "自動探測下載源失敗：{a}"
+ "自动探测下载源失败：{a}": "自動探測下載源失敗：{a}",
+ "自动探测（默认） / HF / hf-mirror / ModelScope": "自動探測（預設） / HF / hf-mirror / ModelScope"
 }

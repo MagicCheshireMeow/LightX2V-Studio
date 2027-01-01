@@ -205,7 +205,9 @@
   }
 
   function startObserver() {
-    if (state.observer) return;
+    // 2.9.2 优化：默认简体中文无需实时翻译动态 DOM，关闭全页 MutationObserver；
+    // 切换其他语言时才启用，切回简体中文时断开。
+    if (state.lang === "zh-CN" || state.observer) return;
     state.observer = new MutationObserver(onMutations);
     state.observer.observe(document.body, {
       childList: true,
@@ -214,6 +216,12 @@
       attributes: true,
       attributeFilter: ATTRS,
     });
+  }
+
+  function stopObserver() {
+    if (!state.observer) return;
+    state.observer.disconnect();
+    state.observer = null;
   }
 
   const I18n = {
@@ -238,12 +246,20 @@
       state.missing.clear();
       document.documentElement.dataset.lang = state.lang;
       document.documentElement.lang = state.lang;
+      if (state.lang === "zh-CN") stopObserver();
+      else startObserver();
       processTree(document.body);
     },
     refresh(root) {
+      if (state.lang === "zh-CN") return;
       if (root) processTree(root); else processTree(document.body);
     },
-    start() { startObserver(); processTree(document.body); },
+    start() {
+      if (state.lang !== "zh-CN") {
+        startObserver();
+        processTree(document.body);
+      }
+    },
     auditKeys() {
       const out = {};
       Object.keys(state.raw).sort().forEach((code) => { out[code] = Object.keys(state.raw[code]).sort(); });

@@ -369,8 +369,14 @@
   let DL_SOURCE = "auto";
   // 2.6.0：模型下载任务（download-tasks.json 持久化）+ 模型目录可用空间
   let DL_JOBS = [];
-  let DL_BUSY = false;
+  // 2.9.2：按模型维度记录正在保存配置 / 探测下载源 / 启动的任务，允许不同模型并行启动
+  const DL_STARTING = new Set();
   let DL_CONCURRENCY = 3;
+  let DL_UI_RAF = 0;
+  let CATALOG_JOB_SIG = "";
+  let HF_CLI_MODULE = "";
+  let HF_CLI_MODULE_PY = "";
+  let HF_CLI_PROBE = null;
   let DISK_FREE = null;
   let DISK_FREE_DIR = "";
   let saveTimer = null;
@@ -401,7 +407,59 @@
   let STAGE_WORK = null;
   let PICK_TARGET = null;
   let PICK_SELECTED = new Set();
-  const WORK_IMG_CACHE = {};
+  // 2.9.2：预览图 LRU 缓存（最多 16 张）+ 并发上限 3 的整图读取队列
+  const WORK_IMG_CACHE = new Map();
+  const WORK_IMG_CACHE_MAX = 16;
+  const WORK_IMG_INFLIGHT = new Map();
+  const IMG_READ_QUEUE = [];
+  const IMG_READ_CONCURRENCY = 3;
+  let IMG_READ_ACTIVE = 0;
+
+  function cacheGetWorkImage(key) {
+    if (!WORK_IMG_CACHE.has(key)) return "";
+    const url = WORK_IMG_CACHE.get(key);
+    WORK_IMG_CACHE.delete(key);
+    WORK_IMG_CACHE.set(key, url);
+    return url;
+  }
+
+  function cacheSetWorkImage(key, url) {
+    if (!url) return;
+    if (WORK_IMG_CACHE.has(key)) WORK_IMG_CACHE.delete(key);
+    WORK_IMG_CACHE.set(key, url);
+    while (WORK_IMG_CACHE.size > WORK_IMG_CACHE_MAX) {
+      const oldest = WORK_IMG_CACHE.keys().next().value;
+      WORK_IMG_CACHE.delete(oldest);
+    }
+  }
+
+  function pumpImageReadQueue() {
+    while (IMG_READ_ACTIVE < IMG_READ_CONCURRENCY && IMG_READ_QUEUE.length) {
+      const task = IMG_READ_QUEUE.shift();
+      IMG_READ_ACTIVE++;
+      invoke("readImageDataUrl", { path: task.path })
+        .then(task.resolve, task.reject)
+        .finally(() => { IMG_READ_ACTIVE--; pumpImageReadQueue(); });
+    }
+  }
+
+  function readImageCached(path) {
+    const key = normKey(path);
+    const hit = cacheGetWorkImage(key);
+    if (hit) return Promise.resolve(hit);
+    if (WORK_IMG_INFLIGHT.has(key)) return WORK_IMG_INFLIGHT.get(key);
+    const promise = new Promise((resolve, reject) => {
+      IMG_READ_QUEUE.push({ path, resolve, reject });
+      pumpImageReadQueue();
+    }).then((url) => {
+      cacheSetWorkImage(key, url);
+      return url;
+    }).finally(() => {
+      WORK_IMG_INFLIGHT.delete(key);
+    });
+    WORK_IMG_INFLIGHT.set(key, promise);
+    return promise;
+  }
 
   function runKindLabel(kind) {
     return kind === "download" ? "模型下载" : kind === "prep" ? "Singularity V3 准备" : "推理生成";
@@ -1201,7 +1259,7 @@
     const path = input.value.trim();
     if (!path) { wrap.hidden = true; img.removeAttribute("src"); return; }
     try {
-      const url = await invoke("readImageDataUrl", { path });
+      const url = await readImageCached(path);
       if (input.value.trim() !== path) return;
       img.src = url;
       wrap.hidden = false;
@@ -1875,7 +1933,35 @@
     return item.folder + (item.subdir ? "\\" + item.subdir : "");
   }
 
-  function buildCatalogCommand(item, source, repo) {
+  const HF_CLI_NEW_MODULE = "huggingface_hub.cli.hf";
+
+  function hfCliPythonKey() {
+    return String((ENV && ENV.python && ENV.python.resolved) || "python");
+  }
+
+  function ensureHfCliModule() {
+    const pyKey = hfCliPythonKey();
+    if (HF_CLI_MODULE && HF_CLI_MODULE_PY === pyKey) return Promise.resolve(HF_CLI_MODULE);
+    if (HF_CLI_PROBE && HF_CLI_PROBE.py === pyKey) return HF_CLI_PROBE.promise;
+    const probe = invoke("resolveHfCliModule")
+      .then((mod) => {
+        const s = String(mod || "").trim() || HF_CLI_NEW_MODULE;
+        if (hfCliPythonKey() === pyKey) {
+          HF_CLI_MODULE = s;
+          HF_CLI_MODULE_PY = pyKey;
+          refreshCatalogCommands();
+        }
+        return s;
+      })
+      .catch(() => HF_CLI_NEW_MODULE)
+      .finally(() => {
+        if (HF_CLI_PROBE && HF_CLI_PROBE.promise === probe) HF_CLI_PROBE = null;
+      });
+    HF_CLI_PROBE = { py: pyKey, promise: probe };
+    return probe;
+  }
+
+  function buildCatalogCommand(item, source, repo, hfModOverride) {
     const py = (ENV && ENV.python && ENV.python.resolved) || "python";
     const modelsDir = CONFIG.env.modelsDir || "<模型根目录>";
     const target = joinWin(modelsDir, catalogRelDir(item));
@@ -1883,11 +1969,13 @@
     if (source === "modelscope") {
       return `"${py}" -m modelscope.cli.cli download --model ${repo} --local_dir "${target}"`;
     }
+    const hfMod = hfModOverride || HF_CLI_MODULE || HF_CLI_NEW_MODULE;
+    const hfArgs = hfMod === HF_CLI_NEW_MODULE ? "download --format human" : "download";
     const inc = item.include ? ` --include "${item.include}"` : "";
     if (source === "hf-mirror") {
-      return `set HF_ENDPOINT=https://hf-mirror.com && "${py}" -m huggingface_hub.cli.hf download --format human ${repo}${inc} --local-dir "${target}"`;
+      return `set HF_ENDPOINT=https://hf-mirror.com && "${py}" -m ${hfMod} ${hfArgs} ${repo}${inc} --local-dir "${target}"`;
     }
-    return `"${py}" -m huggingface_hub.cli.hf download --format human ${repo}${inc} --local-dir "${target}"`;
+    return `"${py}" -m ${hfMod} ${hfArgs} ${repo}${inc} --local-dir "${target}"`;
   }
 
   function catalogCommand(item) {
@@ -1918,13 +2006,49 @@
     return best;
   }
 
+  function catalogJobSignature() {
+    return MODEL_CATALOG.map((item) => {
+      const j = modelDownloadJob(item);
+      if (!j) return "-";
+      return [j.id, j.status || "", j.source || "", j.resolvedSource || j.resolved_source || "", j.repo || "", j.msRepo || ""].join("~");
+    }).join("|");
+  }
+
+  function refreshCatalogForJobs() {
+    if (currentPage !== "models") return;
+    if (catalogJobSignature() !== CATALOG_JOB_SIG) { renderCatalog(); return; }
+    MODEL_CATALOG.forEach((item, idx) => {
+      const job = modelDownloadJob(item);
+      if (!job) return;
+      const el = document.querySelector(`#cat-row-${idx} .cat-dl`);
+      if (!el) return;
+      const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
+      const detail = (job.error || job.detail || "").trim();
+      const pctEl = el.querySelector(".cat-dl-pct");
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      const bar = el.querySelector(".cat-dl-bar i");
+      if (bar) bar.style.width = `${pct}%`;
+      const detailEl = el.querySelector(".cat-dl-detail");
+      if (detailEl) { detailEl.textContent = detail; detailEl.title = detail; }
+    });
+  }
+
+  function scheduleDownloadUiRender() {
+    if (DL_UI_RAF) return;
+    DL_UI_RAF = requestAnimationFrame(() => {
+      DL_UI_RAF = 0;
+      renderDownloadQueue();
+      if (currentPage === "models") refreshCatalogForJobs();
+    });
+  }
+
   async function refreshDownloadJobs() {
     try {
       const list = await invoke("downloadJobs");
       DL_JOBS = Array.isArray(list) ? list : [];
     } catch (e) { /* 旧内核无此命令时忽略 */ }
     renderDownloadQueue();
-    if (currentPage === "models") renderCatalog();
+    if (currentPage === "models") refreshCatalogForJobs();
   }
 
   const DL_STATUS_LABEL = {
@@ -1979,7 +2103,28 @@
     return parts.join(" · ");
   }
 
-  // 2.10.0：下载任务队列（模型库页 + 运行日志页共用），显示所有下载任务的实时进度、排队与操作。
+  // 2.9.2：下载任务队列（模型库页 + 运行日志页共用），显示所有下载任务的实时进度、排队与操作。
+  function patchDownloadJobNode(el, j) {
+    const pct = dlJobPct(j);
+    const st = j.status || "";
+    const detail = (j.error || j.detail || "").trim();
+    const detailText = detail || (st === "queued" ? "等待并发槽位…" : "");
+    const pctEl = el.querySelector(".dl-job-pct");
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    const bar = el.querySelector(".cat-dl-bar i");
+    if (bar) bar.style.width = `${pct}%`;
+    const detailEl = el.querySelector(".dl-job-detail");
+    if (detailEl) { detailEl.textContent = detailText; detailEl.title = detail; }
+    const srcEl = el.querySelector(".dl-job-src");
+    if (srcEl) srcEl.textContent = dlJobSourceLabel(j);
+    const repoEl = el.querySelector(".dl-job-repo");
+    if (repoEl) {
+      const repo = dlJobRepo(j);
+      repoEl.textContent = repo;
+      repoEl.title = repo;
+    }
+  }
+
   function renderDownloadQueue() {
     const boxes = [$("modelsDownloads"), $("logsDownloads")].filter(Boolean);
     const jobs = Array.isArray(DL_JOBS) ? DL_JOBS.slice() : [];
@@ -2004,8 +2149,18 @@
     for (const box of boxes) {
       const isLogs = box.id === "logsDownloads";
       if (!shown.length) {
+        if (box.dataset.dlSig === "empty" && box.querySelector(".dl-queue-empty")) continue;
         box.innerHTML = `<div class="dl-queue-empty">${isLogs ? "暂无模型下载任务。可在「模型库」开始下载多个模型，下载队列会显示在这里。" : "暂无模型下载任务。在下方推荐模型点击「开始下载」；可同时下载多个模型，超出的任务自动排队。"}</div>`;
+        box.dataset.dlSig = "empty";
         continue;
+      }
+      const sig = shown.map((j) => [j.id, j.status || "", dlJobSourceLabel(j), dlJobRepo(j), j.title || j.repo || ""].join("~")).join("|");
+      if (box.dataset.dlSig === sig) {
+        const nodes = Array.from(box.children).filter((n) => n.classList && n.classList.contains("dl-job"));
+        if (nodes.length === shown.length) {
+          shown.forEach((j, i) => patchDownloadJobNode(nodes[i], j));
+          continue;
+        }
       }
       box.innerHTML = shown.map((j) => {
         const pct = dlJobPct(j);
@@ -2038,6 +2193,7 @@
           <div class="dl-job-meta"><span class="dl-job-repo" title="${esc(dlJobRepo(j))}">${esc(dlJobRepo(j))}</span><span class="dl-job-detail" title="${esc(detail)}">${esc(detail || (st === "queued" ? "等待并发槽位…" : ""))}</span></div>
         </div>`;
       }).join("");
+      box.dataset.dlSig = sig;
     }
     if (!RUN.active) updateActionState();
   }
@@ -2094,6 +2250,7 @@
     if (currentPage === "assets") renderAssetModels();
     renderSingularityBanner();
     renderCatalog();
+    ensureHfCliModule();
     if (currentPage === "models") {
       refreshDiskFree();
       refreshDownloadJobs();
@@ -2173,6 +2330,11 @@
           dlBtnLabel = "继续下载";
         }
       }
+      if (DL_STARTING.has(catalogItemKey(item, idx))) {
+        dlBtnLabel = DL_SOURCE === "auto" ? "正在探测下载源…" : "正在启动…";
+        dlBtnDisabled = "disabled";
+        pauseBtn = "";
+      }
       return `
       <div class="cat-row ${isSing ? "cat-row-sing" : ""}" id="cat-row-${idx}">
         <div class="cat-name">${esc(item.name)}${singBadgeHtml}<span class="cat-tag ${esc(item.tagClass || "")}">${esc(item.tag)}</span></div>
@@ -2190,6 +2352,7 @@
         ${dlInfoHtml}
       </div>`;
     }).join("");
+    CATALOG_JOB_SIG = catalogJobSignature();
   }
 
   function refreshCatalogCommands() {
@@ -2200,30 +2363,41 @@
   }
 
   async function copyCatalogCommand(item, idx) {
-    if (DL_SOURCE !== "auto") {
-      copyText(buildCatalogCommand(item, DL_SOURCE, catalogRepo(item)));
-      return;
+    let source = DL_SOURCE;
+    let repo = catalogRepo(item);
+    const requestedAuto = source === "auto";
+    if (source === "auto") {
+      try {
+        const res = await invoke("previewDownloadSource", {
+          repo: item.hf,
+          msRepo: catalogMsRepo(item),
+          include: item.include ? [item.include] : []
+        });
+        source = (res && res.source) || "hf-mirror";
+        repo = (res && res.repo) || item.hf;
+      } catch (e) {
+        toast("自动探测下载源失败：" + String(e), true);
+        return;
+      }
     }
-    try {
-      const res = await invoke("previewDownloadSource", {
-        repo: item.hf,
-        msRepo: catalogMsRepo(item),
-        include: item.include ? [item.include] : []
-      });
-      const source = (res && res.source) || "hf-mirror";
-      const repo = (res && res.repo) || item.hf;
-      const cmd = buildCatalogCommand(item, source, repo);
-      const el = document.querySelector(`.cat-cmd[data-cmd-idx="${idx}"]`);
-      if (el) el.textContent = cmd;
-      await copyText(cmd);
-      toast(`已按自动探测选择 ${dlSourceName(source)} 并复制对应命令`);
-    } catch (e) {
-      toast("自动探测下载源失败：" + String(e), true);
-    }
+    // 2.9.2：复制命令前解析当前 venv 实际使用的 HF CLI 模块（旧版 0.x 不带 --format human）
+    const hfMod = await ensureHfCliModule();
+    const cmd = buildCatalogCommand(item, source, repo, hfMod);
+    const el = document.querySelector(`.cat-cmd[data-cmd-idx="${idx}"]`);
+    if (el) el.textContent = cmd;
+    await copyText(cmd);
+    if (requestedAuto && DL_SOURCE === "auto") toast(`已按自动探测选择 ${dlSourceName(source)} 并复制对应命令`);
   }
 
-  async function startModelDownload(item) {
-    if (DL_BUSY) return;
+  function catalogItemKey(item, idx) {
+    return Number.isInteger(idx)
+      ? `idx:${idx}`
+      : `repo:${item.hf || ""}|${item.folder || ""}|${item.subdir || ""}`;
+  }
+
+  async function startModelDownload(item, idx) {
+    const key = catalogItemKey(item, idx);
+    if (DL_STARTING.has(key)) return;
     const repo = DL_SOURCE === "modelscope" ? catalogRepo(item) : item.hf;
     if (!repo) {
       toast("该模型暂无 ModelScope 官方仓库，请切换到自动探测、hf-mirror 镜像 / HuggingFace", true);
@@ -2234,39 +2408,43 @@
       switchPage("settings");
       return;
     }
-    const saved = await saveConfigNow();
-    if (!saved) { toast("保存设置失败，无法开始下载", true); return; }
     const job = modelDownloadJob(item);
     const isFresh = !job || job.status === "completed";
-    // 2.6.0：开始全新下载前检查目标磁盘可用空间（续传不重复提示）
-    if (isFresh) {
-      await refreshDiskFree();
-      const need = (Number(item.reserveGb) || 0) * 1024 * 1024 * 1024;
-      if (need > 0 && DISK_FREE && DISK_FREE < need) {
-        const ok = await askConfirm({
-          title: "磁盘空间可能不足",
-          body: `${item.name} 下载约需 ${fmtGb(item.sizeGb)} GB，建议预留 ≥ ${item.reserveGb} GB；当前模型目录可用空间约 ${fmtSize(DISK_FREE)}。仍要继续下载吗？`,
-          okText: "仍然下载",
-          cancelText: "取消",
-          danger: false
-        });
-        if (!ok) return;
-      }
-    }
-    const target = joinWin(CONFIG.env.modelsDir, catalogRelDir(item));
-    const include = item.include ? [item.include] : [];
-    DL_BUSY = true;
+    // 2.9.2：先按模型上锁（允许不同模型并行启动，重复点击同一模型直接忽略）
+    DL_STARTING.add(key);
+    if (currentPage === "models") renderCatalog();
     try {
+      const saved = await saveConfigNow();
+      if (!saved) { toast("保存设置失败，无法开始下载", true); return; }
+      // 2.6.0：开始全新下载前检查目标磁盘可用空间（续传不重复提示）
+      if (isFresh) {
+        await refreshDiskFree();
+        const need = (Number(item.reserveGb) || 0) * 1024 * 1024 * 1024;
+        if (need > 0 && DISK_FREE && DISK_FREE < need) {
+          const ok = await askConfirm({
+            title: "磁盘空间可能不足",
+            body: `${item.name} 下载约需 ${fmtGb(item.sizeGb)} GB，建议预留 ≥ ${item.reserveGb} GB；当前模型目录可用空间约 ${fmtSize(DISK_FREE)}。仍要继续下载吗？`,
+            okText: "仍然下载",
+            cancelText: "取消",
+            danger: false
+          });
+          if (!ok) return;
+        }
+      }
+      const target = joinWin(CONFIG.env.modelsDir, catalogRelDir(item));
+      const include = item.include ? [item.include] : [];
       const chosen = await invoke("startDownload", { repo, source: DL_SOURCE, msRepo: catalogMsRepo(item), targetDir: target, include, title: item.name });
       await refreshDownloadJobs();
       const fresh = modelDownloadJob(item);
       const effSource = (typeof chosen === "string" && chosen) ? chosen : (DL_SOURCE === "auto" ? "auto" : DL_SOURCE);
       const srcName = (DL_SOURCE === "auto" && effSource !== "auto") ? autoSourceName(effSource) : dlSourceName(effSource);
-      if (fresh && fresh.status === "queued") {
-        toast(`已加入下载队列：${item.name}（并行上限 ${DL_CONCURRENCY}，有空位后自动开始）`);
-      } else if (job && job.status && job.status !== "completed") {
+      const reused = !!(job && job.status && job.status !== "completed" && fresh && fresh.id === job.id);
+      if (reused) {
         const pct = Math.max(0, Math.min(99, Number(job.progress) || 0));
-        toast(`已继续下载 ${item.name}（从 ${pct}% 断点续传，${srcName}）`);
+        if (fresh.status === "queued") toast(`已加入下载队列：${item.name}（将从 ${pct}% 断点续传，${srcName}）`);
+        else toast(`已继续下载 ${item.name}（从 ${pct}% 断点续传，${srcName}）`);
+      } else if (fresh && fresh.status === "queued") {
+        toast(`已加入下载队列：${item.name}（并行上限 ${DL_CONCURRENCY}，有空位后自动开始）`);
       } else {
         toast(`已开始下载 ${item.name}（${srcName}；支持暂停与断点续传）`);
       }
@@ -2274,7 +2452,8 @@
       toast("下载启动失败：" + String(e), true);
       await refreshDownloadJobs();
     } finally {
-      DL_BUSY = false;
+      DL_STARTING.delete(key);
+      if (currentPage === "models") renderCatalog();
     }
   }
 
@@ -4372,14 +4551,9 @@
 
   async function loadThumbInto(el, w) {
     if (!el || !w) return;
-    const key = normKey(w.path);
     try {
-      let url = WORK_IMG_CACHE[key];
-      if (!url) {
-        url = await invoke("readImageDataUrl", { path: w.path });
-        WORK_IMG_CACHE[key] = url;
-      }
-      if (!url) return;
+      const url = await readImageCached(w.path);
+      if (!url || !el.isConnected) return;
       if (el.tagName === "IMG") { el.src = url; el.style.display = "block"; }
       else el.innerHTML = `<img src="${url}" alt="">`;
     } catch (e) {
@@ -4441,9 +4615,7 @@
     if (w.kind === "image") {
       body.innerHTML = `<img id="stageImg" alt="${esc(w.name)}" style="display:none">${metaHtml}${promptHtml}`;
       try {
-        const key = normKey(w.path);
-        let url = WORK_IMG_CACHE[key];
-        if (!url) { url = await invoke("readImageDataUrl", { path: w.path }); WORK_IMG_CACHE[key] = url; }
+        const url = await readImageCached(w.path);
         if (STAGE_WORK && normKey(STAGE_WORK.path) === normKey(w.path)) {
           const img = $("stageImg");
           if (img && url) { img.src = url; img.style.display = "block"; }
@@ -4493,7 +4665,7 @@
           CONFIG.library.favorites = (CONFIG.library.favorites || []).filter((p) => normKey(p) !== normKey(w.path));
           await saveConfigNow();
         }
-        delete WORK_IMG_CACHE[normKey(w.path)];
+        WORK_IMG_CACHE.delete(normKey(w.path));
         if (STAGE_WORK && normKey(STAGE_WORK.path) === normKey(w.path)) STAGE_WORK = null;
         await syncQueueOutputState();
         await refreshWorks();
@@ -4604,7 +4776,7 @@
           await invoke("removeWork", { path: w.path, roots: workDirs() });
           okCount += 1;
           const k = normKey(w.path);
-          delete WORK_IMG_CACHE[k];
+          WORK_IMG_CACHE.delete(k);
           ASSET_SEL.works.delete(k);
           if (STAGE_WORK && normKey(STAGE_WORK.path) === k) STAGE_WORK = null;
           if (CONFIG && CONFIG.library) {
@@ -5696,7 +5868,7 @@
       const item = MODEL_CATALOG[Number(btn.dataset.idx)];
       if (!item) return;
       if (cat === "copy") copyCatalogCommand(item, btn.dataset.idx);
-      else if (cat === "dl") startModelDownload(item);
+      else if (cat === "dl") startModelDownload(item, Number(btn.dataset.idx));
       else if (cat === "prep") await startSingularityPrep(false);
       else if (cat === "force") await startSingularityPrep(true);
       else if (cat === "stop") {
@@ -6318,7 +6490,7 @@
       renderQueue();
       updateActionState();
     });
-    // 2.6.0：下载任务进度 / 状态（后端持久化到 download-tasks.json）；2.10.0：多任务并行 + 排队
+    // 2.6.0：下载任务进度 / 状态（后端持久化到 download-tasks.json）；2.9.2：多任务并行 + 排队
     await listen("download-jobs", (ev) => {
       const prev = Array.isArray(DL_JOBS) ? DL_JOBS : [];
       const prevStatus = {};
@@ -6338,8 +6510,7 @@
           }
         }
       }
-      renderDownloadQueue();
-      if (currentPage === "models") renderCatalog();
+      scheduleDownloadUiRender();
       if (needRescan) rescanModels();
     });
     // 关闭确认统一入口：系统 CloseRequested（Alt+F4 / 任务栏关闭）与托盘「退出」都会触发

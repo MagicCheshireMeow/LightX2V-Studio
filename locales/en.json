@@ -795,7 +795,7 @@
  "：T2V / I2V / FLF2V / S2V / T2I / I2I，或第二行的 MiniMax-H3 音视频任务（T2AV / I2AV / L2AV / FL2AV / REF2AV）。模型实现、config_json 会自动建议；填写提示词与参数，需要 LoRA 时在「LoRA 加速与风格」里添加（或从模型目录快速选择），检查命令预览后点「开始生成」或「加入队列」。": ": T2V / I2V / FLF2V / S2V / T2I / I2I, or the MiniMax-H3 audio-video tasks on the second row (T2AV / I2AV / L2AV / FL2AV / REF2AV). model_cls and config_json are suggested automatically; fill in prompt and parameters, add LoRA in \"LoRA acceleration & style\" (or pick from the model directory), check the command preview and click \"Start generating\" or \"Add to queue\".",
  "：「技能」页内置示例（Wan 文生视频、MiniMax-H3 文生 / 参考生音视频、MiniMax-H3 Singularity V3 参考生音视频、Qwen-Image 海报），点「套用到创作台」一键填好全部参数；工作台上下文列「快捷配方」也可一键套用。": ": the Skills page includes examples (Wan text-to-video, MiniMax-H3 text / reference to audio-video, MiniMax-H3 Singularity V3 reference to audio-video, Qwen-Image poster); click \"Apply to Workspace\" to fill all parameters, or use \"Quick recipes\" in the Workbench context column.",
  "：「资产中心」集中管理": ": Asset Hub manages",
- "：下载源可选 HuggingFace /": ": download source can be HuggingFace /",
+ "：下载源默认为自动探测，也可选 HuggingFace /": ": defaults to Auto (probes model availability and source connectivity), or choose HuggingFace /",
  "：安装成功后会自动指向；也可在「环境与设置」手动填写": ": automatically used after installation; you can also fill it manually in Environment & Settings",
  "：左侧导轨底部偏好区可随时切换": ": switch anytime in the preference area at the bottom of the left rail",
  "；复制 / 执行命令或点「开始下载」，完成后「重新扫描」。": "; copy / run the command or click \"Start download\", then \"Rescan\".",
@@ -1242,5 +1242,6 @@
  "（该模型暂无 ModelScope 官方仓库：请切换到自动探测、hf-mirror 镜像或 HuggingFace）": "(This model has no official ModelScope repo: switch to Auto-detect, hf-mirror mirror or HuggingFace)",
  "该模型暂无 ModelScope 官方仓库，请切换到自动探测、hf-mirror 镜像 / HuggingFace": "This model has no official ModelScope repo; switch to Auto-detect, hf-mirror mirror or HuggingFace",
  "已按自动探测选择 {a} 并复制对应命令": "Auto-detect chose {a}; matching command copied",
- "自动探测下载源失败：{a}": "Auto-detect download source failed: {a}"
+ "自动探测下载源失败：{a}": "Auto-detect download source failed: {a}",
+ "自动探测（默认） / HF / hf-mirror / ModelScope": "Auto (default) / HF / hf-mirror / ModelScope"
 }

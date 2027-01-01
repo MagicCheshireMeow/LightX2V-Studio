@@ -67,7 +67,7 @@ if (-not (Test-Path -LiteralPath $built)) { throw "未找到构建产物：$buil
 if (-not (Test-Path -LiteralPath $distDir)) { New-Item -ItemType Directory -Path $distDir -Force | Out-Null }
 Copy-Item -LiteralPath $built -Destination $outExe -Force
 
-# 2.1：外挂语言包（frontend/locales -> dist/locales/*.json.br，Brotli）；有 Node 时自动重新压缩
+# 2.1：外挂语言包（locales -> dist/locales/*.json.br，Brotli）；有 Node 时自动重新压缩
 if (-not $SkipTests) {
     $brotli = Join-Path $root "tools\brotli_locales.cjs"
     if ((Test-Path -LiteralPath $brotli) -and (Get-Command node -ErrorAction SilentlyContinue)) {

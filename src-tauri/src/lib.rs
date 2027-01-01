@@ -94,7 +94,7 @@ fn save_config(cfg: Config, state: State<AppState>) -> Result<Config, String> {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = saved.clone();
     }
-    // 2.10.0：下载并发上限修改后立即生效，并拉起等待中的排队任务
+    // 2.9.2：下载并发上限修改后立即生效，并拉起等待中的排队任务
     state.runtime.set_download_concurrency(saved.ui.dl_concurrency);
     let rt = state.runtime.clone();
     tauri::async_runtime::spawn(async move {
@@ -431,6 +431,21 @@ async fn preview_download_source(
     Ok(dl_source::resolve_source(&repo, ms_repo.as_deref().unwrap_or(""), &include.unwrap_or_default()).await)
 }
 
+/// 2.9.2：供前端复制下载命令时解析当前 venv 实际使用的新版 / 旧版 huggingface_hub CLI 模块。
+#[tauri::command(rename = "resolveHfCliModule")]
+async fn resolve_hf_cli_module(state: State<'_, AppState>) -> Result<String, String> {
+    let env = {
+        state
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .env
+            .clone()
+    };
+    let (python, _) = engine::resolve_python(&env);
+    Ok(runtime::resolve_hf_cli_module(&python.to_string_lossy()).await.to_string())
+}
+
 #[tauri::command(rename = "downloadJobs")]
 async fn download_jobs(state: State<'_, AppState>) -> Result<Vec<downloads::DownloadJob>, String> {
     Ok(state.runtime.download_jobs().await)
@@ -528,8 +543,15 @@ async fn start_singularity_prep(
         .await
 }
 
+/// 2.9.2：图片预览读取改为异步阻塞任务，避免整图读取 + base64 编码占用 WebView IPC / 主线程。
 #[tauri::command(rename = "readImageDataUrl")]
-fn read_image_data_url(path: String) -> Result<String, String> {
+async fn read_image_data_url(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_image_data_url_blocking(path))
+        .await
+        .map_err(|e| format!("读取图片失败：{}", e))?
+}
+
+fn read_image_data_url_blocking(path: String) -> Result<String, String> {
     let p = PathBuf::from(path.trim());
     if !p.is_file() {
         return Err("图片文件不存在".to_string());
@@ -870,6 +892,7 @@ pub fn run() {
             get_task_log,
             start_download,
             preview_download_source,
+            resolve_hf_cli_module,
             download_jobs,
             pause_download,
             resume_download,

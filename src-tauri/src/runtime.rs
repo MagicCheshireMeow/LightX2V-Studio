@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -105,17 +105,57 @@ struct Inner {
     next_seq: u64,
     /// 2.6.0：模型下载任务（持久化到 download-tasks.json）
     downloads: Vec<DownloadJob>,
-    /// 2.10.0：正在启动 / 运行中的下载任务（不落盘；值为进程与停止标记）
+    /// 2.9.2：正在启动 / 运行中的下载任务（不落盘；值为进程与停止标记）
     dl_active: HashMap<String, ActiveDownload>,
 }
 
-/// 2.10.0：单个下载任务的运行时状态（每个任务独立进程、独立日志，可并行多个）。
+/// 2.9.2：单个下载任务的运行时状态（每个任务独立进程、独立日志，可并行多个）。
 struct ActiveDownload {
     pid: Option<u32>,
     stop_requested: bool,
     /// 2.9.2 修正：本次进程是否已收到第一条「完整模型」汇总进度；
     /// 首次汇总进度用于校正上次中断 / 旧版本保存的进度，之后整体进度只增不减。
     saw_overall: bool,
+    /// 正在写入的目标目录键（用于调度器按目标目录互斥）
+    target_key: String,
+    /// 上次进度落盘时间（毫秒时间戳，节流到约 1 秒一次）
+    last_persist_ms: i64,
+}
+
+/// 2.9.2：下载任务落盘串行器。所有持久化写入按序号经阻塞线程执行，
+/// 旧序号快照不会覆盖更新序号（避免进度异步落盘晚于暂停/完成状态写回）。
+struct DownloadPersist {
+    path: PathBuf,
+    seq: AtomicU64,
+    written: std::sync::Mutex<u64>,
+}
+
+impl DownloadPersist {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            seq: AtomicU64::new(0),
+            written: std::sync::Mutex::new(0),
+        }
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn save(&self, seq: u64, jobs: &[DownloadJob]) {
+        let mut written = self
+            .written
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if seq <= *written {
+            return;
+        }
+        match downloads::save(&self.path, jobs) {
+            Ok(()) => *written = seq,
+            Err(err) => log::app_log(&format!("downloads: 保存失败 {}", err)),
+        }
+    }
 }
 
 struct LaunchSpec {
@@ -134,12 +174,13 @@ pub struct Runtime {
     app: AppHandle,
     data_dir: PathBuf,
     queue_path: PathBuf,
-    downloads_path: PathBuf,
+    /// 2.9.2：下载任务持久化串行器（状态切换同步写、进度节流并异步写）
+    dl_persist: Arc<DownloadPersist>,
     /// 启动时解析好的 Python / 引擎目录，供自动续传使用
     resume_ctx: std::sync::Mutex<(String, String)>,
     /// 供退出时同步结束子进程使用的当前 PID 副本。
     current_pid: std::sync::Mutex<Option<u32>>,
-    /// 2.10.0：模型下载并发上限与全部下载进程 PID（退出时统一结束）
+    /// 2.9.2：模型下载并发上限与全部下载进程 PID（退出时统一结束）
     dl_limit: AtomicUsize,
     download_pids: std::sync::Mutex<Vec<u32>>,
     inner: tokio::sync::Mutex<Inner>,
@@ -152,11 +193,12 @@ impl Runtime {
         let data_dir = constants::data_dir().clone();
         let tasks = queue::restore_interrupted(&queue_path);
         let download_jobs = downloads::restore_interrupted(&downloads_path);
+        let dl_persist = Arc::new(DownloadPersist::new(downloads_path));
         Arc::new(Runtime {
             app,
             data_dir,
             queue_path,
-            downloads_path,
+            dl_persist,
             resume_ctx: std::sync::Mutex::new((String::new(), String::new())),
             current_pid: std::sync::Mutex::new(None),
             dl_limit: AtomicUsize::new(downloads::DEFAULT_CONCURRENCY),
@@ -186,9 +228,8 @@ impl Runtime {
     }
 
     fn persist_downloads(&self, jobs: &[DownloadJob]) {
-        if let Err(err) = downloads::save(&self.downloads_path, jobs) {
-            log::app_log(&format!("downloads: 保存失败 {}", err));
-        }
+        let seq = self.dl_persist.next_seq();
+        self.dl_persist.save(seq, jobs);
     }
 
     fn emit_downloads(&self, jobs: &[DownloadJob]) {
@@ -200,7 +241,7 @@ impl Runtime {
         inner.downloads.clone()
     }
 
-    /// 2.10.0：同步模型下载并发上限（用于配置修改后立即生效，并自动拉起排队任务）。
+    /// 2.9.2：同步模型下载并发上限（用于配置修改后立即生效，并自动拉起排队任务）。
     pub fn set_download_concurrency(&self, n: u32) {
         self.dl_limit
             .store(downloads::clamp_concurrency(n as usize), Ordering::SeqCst);
@@ -284,7 +325,7 @@ impl Runtime {
             self.emit_queue(&inner);
         }
         Runtime::schedule_next(self.clone()).await;
-        // 2.10.0：下载队列独立调度（上次中断的下载按并发上限自动续传）
+        // 2.9.2：下载队列独立调度（上次中断的下载按并发上限自动续传）
         self.schedule_downloads().await;
     }
 
@@ -1024,7 +1065,7 @@ impl Runtime {
     }
 
     /// 继续 / 重试一个已暂停、中断或失败的下载任务（从断点续传）。
-    /// 2.10.0：有空闲并发槽位时立即开始，否则进入队列，由调度器自动拉起。
+    /// 2.9.2：有空闲并发槽位时立即开始，否则进入队列，由调度器自动拉起。
     pub async fn resume_download(
         self: &Arc<Self>,
         id: &str,
@@ -1088,8 +1129,9 @@ impl Runtime {
         Ok(())
     }
 
-    /// 2.10.0：下载调度器。按并发上限从队列（queued，其次 interrupted）启动任务；
-    /// 每个任务独立子进程、独立日志，暂停 / 结束只影响对应任务并立即补位下一个。
+    /// 2.9.2：下载调度器。按并发上限从队列（queued，其次 interrupted）启动任务；
+    /// 每个任务独立子进程、独立日志，暂停 / 结束只影响对应任务并立即补位下一个；
+    /// 同一目标目录同一时间只允许一个任务写入（旧进程退出未完成时，重下任务等待其释放）。
     pub async fn schedule_downloads(self: &Arc<Self>) {
         let mut to_launch: Vec<String> = Vec::new();
         let mut snap_opt: Option<Vec<DownloadJob>> = None;
@@ -1101,10 +1143,17 @@ impl Runtime {
                     break;
                 }
                 let exclude: Vec<String> = inner.dl_active.keys().cloned().collect();
-                let Some(idx) = downloads::next_startable_index(&inner.downloads, &exclude) else {
+                let mut busy_targets: Vec<String> = inner
+                    .dl_active
+                    .values()
+                    .map(|a| a.target_key.clone())
+                    .filter(|k| !k.is_empty())
+                    .collect();
+                let Some(idx) = downloads::next_startable_index_with_busy_targets(&inner.downloads, &exclude, &busy_targets) else {
                     break;
                 };
                 let id = inner.downloads[idx].id.clone();
+                let target_key = downloads::target_dir_key(&inner.downloads[idx].target_dir);
                 let was_interrupted = inner.downloads[idx].status == downloads::STATUS_INTERRUPTED;
                 let now = now_ms();
                 let job = &mut inner.downloads[idx];
@@ -1119,9 +1168,18 @@ impl Runtime {
                     "正在启动下载…".to_string()
                 };
                 job.updated_at = now;
+                if !target_key.is_empty() {
+                    busy_targets.push(target_key.clone());
+                }
                 inner.dl_active.insert(
                     id.clone(),
-                    ActiveDownload { pid: None, stop_requested: false, saw_overall: false },
+                    ActiveDownload {
+                        pid: None,
+                        stop_requested: false,
+                        saw_overall: false,
+                        target_key,
+                        last_persist_ms: 0,
+                    },
                 );
                 to_launch.push(id);
             }
@@ -1373,9 +1431,10 @@ impl Runtime {
         self.spawn_schedule_downloads();
     }
 
-    /// 2.10.0：单个下载任务的进度行处理（不写入推理日志缓冲，避免多条下载互相覆盖）。
+    /// 2.9.2：单个下载任务的进度行处理（不写入推理日志缓冲，避免多条下载互相覆盖）。
     /// 2.9.2 修正：进度条只采用「完整模型」汇总进度（HF `Fetching N files` / ModelScope `Downloading: n/N`）；
     /// 单文件进度条、Reconstructing 重建条与并发多文件条只用于刷新 detail，不再让整体进度反复回落。
+    /// 2.9.2 优化：整体进度落盘节流到约 1 秒一次，并通过阻塞线程 + 序号写锁异步写入，不在读取循环里同步写盘。
     async fn on_download_line(&self, id: &str, _stream: &str, line: String, log_file: &PathBuf) {
         let mut should_write_log = true;
         // HF 单文件「Reconstruction complete: 100%」只是单个文件校验完成，写入日志，不参与进度。
@@ -1387,6 +1446,7 @@ impl Runtime {
             let new_detail: String = line.chars().take(160).collect();
             let now = now_ms();
             let mut snap_opt: Option<Vec<downloads::DownloadJob>> = None;
+            let mut persist_opt: Option<(u64, Vec<downloads::DownloadJob>)> = None;
             let mut pct_changed = false;
             let mut detail_changed = false;
             {
@@ -1427,7 +1487,21 @@ impl Runtime {
                             job.detail = new_detail;
                             job.updated_at = now;
                             if pct_changed {
-                                self.persist_downloads(downloads);
+                                let should_persist = match dl_active.get_mut(id) {
+                                    Some(act) => {
+                                        if act.last_persist_ms == 0 || now.saturating_sub(act.last_persist_ms) >= 1000 {
+                                            act.last_persist_ms = now;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    None => false,
+                                };
+                                if should_persist {
+                                    let seq = self.dl_persist.next_seq();
+                                    persist_opt = Some((seq, downloads.clone()));
+                                }
                             }
                             if pct_changed || detail_changed {
                                 snap_opt = Some(downloads.clone());
@@ -1441,6 +1515,10 @@ impl Runtime {
             }
             if let Some(snap) = snap_opt {
                 self.emit_downloads(&snap);
+            }
+            if let Some((seq, jobs)) = persist_opt {
+                let persist = self.dl_persist.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || persist.save(seq, &jobs)).await;
             }
         }
         if should_write_log {
@@ -1496,7 +1574,7 @@ impl Runtime {
                 ("failed".to_string(), msg)
             };
             if let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) {
-                downloads::apply_terminal(job, &run_state, &err_msg, ended_at);
+                downloads::apply_terminal_if_current(job, &run_state, &err_msg, ended_at);
             }
             self.persist_downloads(&inner.downloads);
             (run_state, err_msg, inner.downloads.clone())
@@ -1515,9 +1593,10 @@ impl Runtime {
     }
 
     /// 启动模型下载（加入下载队列；有空闲槽位立即开始，否则排队）。
-    /// 2.10.0：多个模型下载可并行（默认 3 个，可在模型库「同时下载」调整），与推理 / 准备互不阻塞；
-    /// 2.9.2：source=auto 时在入队前按模型仓库与各源连通性解析实际源并锁定（断点续传沿用同一源）；
-    /// 同一仓库 / 源 / 目录 / include 的未完成任务（暂停 / 中断 / 失败 / 已完成）会复用并断点续传。
+    /// 2.9.2：多个模型下载可并行（默认 3 个，可在模型库「同时下载」调整），与推理 / 准备互不阻塞；
+    /// source=auto 时在入队前按模型仓库与各源连通性解析实际源并锁定（断点续传沿用同一源）；
+    /// 同仓库 / 目录 / include 的未完成任务（暂停 / 中断 / 失败 / 已完成）会复用并断点续传；
+    /// 旧配置遗留的具体源暂停/失败任务在 auto 请求下会复用并迁移为 auto + 锁定旧实际源，保留断点。
     pub async fn start_download(
         self: &Arc<Self>,
         python_exe: &str,
@@ -1550,35 +1629,23 @@ impl Runtime {
             .filter(|s| !s.is_empty())
             .collect();
         let title_clean = title.unwrap_or("").trim().to_string();
-        let matches_job = |j: &DownloadJob| {
-            j.kind == "model"
-                && j.repo == repo
-                && j.source.trim().to_lowercase() == source_norm
-                && j.target_dir == target_dir
-                && j.include
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    == includes
-        };
-        // 自动探测：只有全新 / 重下（无进度或已完成）才重新探测；暂停 / 中断 / 失败续传沿用已锁定源，
-        // 避免在 HuggingFace 与 ModelScope 的缓存格式之间切换导致断点失效。
+        // 自动探测：只有全新 / 重下（无进度或已完成）才重新探测；暂停 / 中断 / 失败续传沿用已锁定源或
+        // 旧版具体源，避免在 HuggingFace 与 ModelScope 的缓存格式之间切换导致断点失效。
         let existing_snapshot = {
             let inner = self.inner.lock().await;
-            inner
-                .downloads
-                .iter()
-                .find(|j| matches_job(j))
-                .map(|j| (j.status.clone(), j.progress, j.resolved_source.clone()))
+            downloads::find_download_job_index(&inner.downloads, repo, &source_norm, target_dir, &includes).map(
+                |idx| {
+                    let j = &inner.downloads[idx];
+                    (j.status.clone(), j.progress, downloads::concrete_job_source(j))
+                },
+            )
         };
         let mut auto_resolved: Option<dl_source::ResolvedSource> = None;
         let chosen_source = if source_norm == dl_source::SOURCE_AUTO {
-            let reuse = existing_snapshot.as_ref().and_then(|(st, progress, resolved)| {
-                let cached = resolved.trim().to_lowercase();
+            let reuse = existing_snapshot.as_ref().and_then(|(st, progress, cached)| {
                 let resumable = *st != downloads::STATUS_COMPLETED && *progress > 0 && *progress < 100;
-                if resumable && cached != dl_source::SOURCE_AUTO && dl_source::is_valid_source(&cached) {
-                    Some(cached)
+                if resumable {
+                    cached.clone()
                 } else {
                     None
                 }
@@ -1599,7 +1666,7 @@ impl Runtime {
         let snap: Vec<DownloadJob>;
         {
             let mut inner = self.inner.lock().await;
-            let existing = inner.downloads.iter().position(|j| matches_job(j));
+            let existing = downloads::find_download_job_index(&inner.downloads, repo, &source_norm, target_dir, &includes);
             let now = now_ms();
             if let Some(idx) = existing {
                 let st = inner.downloads[idx].status.clone();
@@ -1613,8 +1680,11 @@ impl Runtime {
                 job.task_id = job.id.clone();
                 job.status = downloads::STATUS_QUEUED.to_string();
                 job.error.clear();
+                job.source = source_norm.clone();
                 if source_norm == dl_source::SOURCE_AUTO {
                     job.resolved_source = chosen_source.clone();
+                } else {
+                    job.resolved_source.clear();
                 }
                 if !ms_repo_clean.is_empty() {
                     job.ms_repo = ms_repo_clean.clone();
@@ -1856,7 +1926,7 @@ async fn pump_reader<R: AsyncRead + Unpin>(
     let _ = stream;
 }
 
-/// 2.10.0：下载任务专用的读取循环（与通用 pump_reader 相同地按 CR/LF 分帧、剥离 ANSI，
+/// 2.9.2：下载任务专用的读取循环（与通用 pump_reader 相同地按 CR/LF 分帧、剥离 ANSI，
 /// 但路由到 on_download_line 以按任务独立更新进度）。
 async fn pump_download_reader<R: AsyncRead + Unpin>(
     mut reader: R,
@@ -1925,10 +1995,26 @@ fn missing_module_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option
 /// 2.9.2：按 venv 实际安装的 huggingface_hub 版本选择可用的下载 CLI 模块。
 /// huggingface_hub >= 1.0 已移除 `huggingface_hub.commands.huggingface_cli`，改为 `python -m huggingface_hub.cli.hf`；
 /// 旧版 0.x 只有旧模块。探测失败（如未安装）时返回新模块，由运行日志给出缺依赖提示。
+pub(crate) const HF_CLI_NEW_MODULE: &str = "huggingface_hub.cli.hf";
+pub(crate) const HF_CLI_OLD_MODULE: &str = "huggingface_hub.commands.huggingface_cli";
+
+/// 探测脚本：逐个用 try/except 包住嵌套 `find_spec`。旧版 0.x 没有 `huggingface_hub.cli` 父包时，
+/// `find_spec("huggingface_hub.cli.hf")` 会抛 ModuleNotFoundError，不能让整个探针异常退出。
+pub(crate) fn hf_cli_probe_script() -> &'static str {
+    "import importlib.util as u\ndef has(m):\n    try:\n        return u.find_spec(m) is not None\n    except Exception:\n        return False\nprint('NEW' if has('huggingface_hub.cli.hf') else ('OLD' if has('huggingface_hub.commands.huggingface_cli') else 'MISSING'))"
+}
+
+/// 解析探针输出：只有明确返回 OLD 才使用旧模块，其余（NEW / MISSING / 空输出）回落新模块。
+pub(crate) fn hf_cli_module_from_probe_output(stdout: &str) -> &'static str {
+    if stdout.trim() == "OLD" {
+        HF_CLI_OLD_MODULE
+    } else {
+        HF_CLI_NEW_MODULE
+    }
+}
+
 pub(crate) async fn resolve_hf_cli_module(py: &str) -> &'static str {
-    const NEW_MODULE: &str = "huggingface_hub.cli.hf";
-    const OLD_MODULE: &str = "huggingface_hub.commands.huggingface_cli";
-    let code = "import importlib.util as u; print('NEW' if u.find_spec('huggingface_hub.cli.hf') is not None else ('OLD' if u.find_spec('huggingface_hub.commands.huggingface_cli') is not None else 'MISSING'))";
+    let code = hf_cli_probe_script();
     let args = vec![
         "-I".to_string(),
         "-B".to_string(),
@@ -1938,8 +2024,8 @@ pub(crate) async fn resolve_hf_cli_module(py: &str) -> &'static str {
         code.to_string(),
     ];
     match process::run_capture(py, &args, None, &[], std::time::Duration::from_secs(20)).await {
-        Ok(out) if out.stdout.trim() == "OLD" => OLD_MODULE,
-        _ => NEW_MODULE,
+        Ok(out) => hf_cli_module_from_probe_output(&out.stdout),
+        Err(_) => HF_CLI_NEW_MODULE,
     }
 }
 
@@ -1979,9 +2065,9 @@ pub(crate) fn build_download_command(
         module.into(),
         "download".into(),
     ];
-    // 2.10.0：新版 `hf download` 在非 TTY 管道下默认切到 agent 输出模式并禁用进度条；
+    // 2.9.2：新版 `hf download` 在非 TTY 管道下默认切到 agent 输出模式并禁用进度条；
     // 显式 `--format human` + 环境变量 TQDM_POSITION=-1 让 tqdm 进度实时输出到 stderr。
-    if module == "huggingface_hub.cli.hf" {
+    if module == HF_CLI_NEW_MODULE {
         args.push("--format".into());
         args.push("human".into());
     }
@@ -2048,6 +2134,17 @@ mod tests {
         assert_eq!(args_empty[1], "huggingface_hub.cli.hf");
         let (args_ms, _) = build_download_command("org/repo", "modelscope", "D:\\models\\x", &inc, "ignored");
         assert_eq!(args_ms[1], "modelscope.cli.cli");
+    }
+
+    #[test]
+    fn hf_cli_probe_guards_missing_parent_package_and_parses_output() {
+        let script = hf_cli_probe_script();
+        assert!(script.contains("try:") && script.contains("except Exception:"), "nested find_spec must be guarded for legacy huggingface_hub 0.x");
+        assert!(script.contains("huggingface_hub.commands.huggingface_cli"));
+        assert_eq!(hf_cli_module_from_probe_output("OLD\r\n"), HF_CLI_OLD_MODULE);
+        assert_eq!(hf_cli_module_from_probe_output("NEW\n"), HF_CLI_NEW_MODULE);
+        assert_eq!(hf_cli_module_from_probe_output("MISSING\n"), HF_CLI_NEW_MODULE);
+        assert_eq!(hf_cli_module_from_probe_output(""), HF_CLI_NEW_MODULE);
     }
 
     #[test]

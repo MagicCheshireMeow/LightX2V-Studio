@@ -418,4 +418,41 @@ mod tests {
         assert!(!modelscope_eligible("", &[]));
         assert!(!modelscope_eligible("MiniMax/MiniMax-H3", &["bf16.safetensors".to_string()]));
     }
+
+    #[test]
+    fn probe_cache_hits_fresh_entries_and_expires_by_outcome_ttl() {
+        let ok_key = "unit-test-cache|ok-url";
+        let fail_key = "unit-test-cache|fail-url";
+        if let Ok(mut guard) = probe_cache().lock() {
+            guard.remove(ok_key);
+            guard.remove(fail_key);
+        }
+        let ok_outcome = probe(SOURCE_HF_MIRROR, true, 200, 120);
+        let fail_outcome = probe(SOURCE_HF, false, 0, 4000);
+        cache_store(ok_key.to_string(), &ok_outcome);
+        cache_store(fail_key.to_string(), &fail_outcome);
+        let hit = cache_lookup(ok_key).expect("fresh successful probe should hit cache");
+        assert_eq!(hit.elapsed_ms, 120);
+        assert_eq!(hit.source, SOURCE_HF_MIRROR);
+        let fail_hit = cache_lookup(fail_key).expect("fresh failed probe should be cached briefly");
+        assert!(!fail_hit.ok);
+
+        // 成功探测 TTL 120s、失败探测 TTL 15s：人为回拨缓存时间验证过期未命中
+        if let Ok(mut guard) = probe_cache().lock() {
+            guard.insert(ok_key.to_string(), CacheEntry {
+                at: Instant::now() - CACHE_TTL_OK - Duration::from_secs(1),
+                outcome: ok_outcome.clone(),
+            });
+            guard.insert(fail_key.to_string(), CacheEntry {
+                at: Instant::now() - CACHE_TTL_FAIL - Duration::from_secs(1),
+                outcome: fail_outcome.clone(),
+            });
+        }
+        assert!(cache_lookup(ok_key).is_none(), "expired successful entry must miss");
+        assert!(cache_lookup(fail_key).is_none(), "expired failed entry must miss");
+        if let Ok(mut guard) = probe_cache().lock() {
+            guard.remove(ok_key);
+            guard.remove(fail_key);
+        }
+    }
 }

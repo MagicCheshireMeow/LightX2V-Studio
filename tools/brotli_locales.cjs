@@ -1,11 +1,11 @@
-// 将 frontend/locales/{en,zh-TW}.json 压缩为外挂语言包 dist/locales/*.json.br
+// 将 locales/{en,zh-TW}.json 压缩为外挂语言包 dist/locales/*.json.br
 // 可选步骤；需要 Node.js 18+（使用内置 zlib Brotli）。
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 
 const root = path.resolve(__dirname, "..");
-const srcDir = path.join(root, "frontend", "locales");
+const srcDir = path.join(root, "locales");
 const outDir = path.join(root, "dist", "locales");
 fs.mkdirSync(outDir, { recursive: true });
 

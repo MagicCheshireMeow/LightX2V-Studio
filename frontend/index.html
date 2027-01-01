@@ -317,7 +317,7 @@
         <div class="ctx-assets">
           <button type="button" class="ctx-item" data-ctx-scroll="#singularityBanner"><b>Singularity V3 一键准备</b><span class="cs">下载 → 转换 → AdaLN 缓存 → 预设</span></button>
           <button type="button" class="ctx-item" data-ctx-scroll="#modelsLocalCard"><b>本地模型</b><span class="cs" id="ctxModelsLocalSub">扫描模型根目录</span></button>
-          <button type="button" class="ctx-item" data-ctx-scroll="#modelsCatalogCard"><b>推荐模型</b><span class="cs">HF / hf-mirror / ModelScope</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#modelsCatalogCard"><b>推荐模型</b><span class="cs">自动探测（默认） / HF / hf-mirror / ModelScope</span></button>
         </div>
         <div class="ctx-cap">下载源</div>
         <div class="ctx-links" id="ctxDlSource">
@@ -1712,7 +1712,7 @@
           <br>① 让本程序一键安装：打开「环境与设置」中的「引擎与运行环境」，选择引擎下载源（gh-proxy / Gitee / GitHub / 自定义）、PyTorch 计算目标与 PyPI 源（清华 / 阿里），点「下载引擎并补齐运行环境」—— 会在数据目录的 <code>runtime\</code> 下自动下载 LightX2V 源码、准备独立 venv、安装 PyTorch 与依赖，完成后自动填好「环境与设置」。
           <br>② 使用你已有的环境：在「环境与设置」填写 LightX2V 项目目录、Python 解释器、模型根目录与输出目录，点「保存并重新检测」。
         </li>
-        <li><b>在「模型库」获取模型</b>：下载源可选 HuggingFace / <b>hf-mirror 国内镜像</b> / <b>ModelScope</b>；复制 / 执行命令或点「开始下载」，完成后「重新扫描」。<br>MiniMax-H3 需下载 <code>MiniMax-H3</code> 基础模型与 <code>Minimax-h3-Turbo</code> 加速 LoRA（体积很大，预留 ≥150 GB；ModelScope 上基础模型仓库为 <code>MiniMax/MiniMax-H3</code>）。</li>
+        <li><b>在「模型库」获取模型</b>：下载源默认为自动探测，也可选 HuggingFace / <b>hf-mirror 国内镜像</b> / <b>ModelScope</b>；复制 / 执行命令或点「开始下载」，完成后「重新扫描」。<br>MiniMax-H3 需下载 <code>MiniMax-H3</code> 基础模型与 <code>Minimax-h3-Turbo</code> 加速 LoRA（体积很大，预留 ≥150 GB；ModelScope 上基础模型仓库为 <code>MiniMax/MiniMax-H3</code>）。</li>
         <li><b>在「创作台」选择任务</b>：极简模式从左侧任务导航选择 4 个常用单次任务（T2V / I2V / FLF2V / T2I）；工作台可使用全部 11 个任务（含 S2V / I2I 与 MiniMax-H3 音视频任务 T2AV / I2AV / L2AV / FL2AV / REF2AV）。模型实现、config_json 会自动建议；填写提示词与参数，需要 LoRA 时在「LoRA 加速与风格」里添加（或从模型目录快速选择），工作台检查命令预览后点「开始生成」或「加入队列」。</li>
         <li><b>资产中心与素材库</b>：「资产中心」集中管理<b>作品</b>（输出目录扫描 + 侧车参数，可收藏 / 载入参数 / 预览 / 打开 / 删除）、<b>参考素材</b>（角色 / 场景 / 道具，图片 / 视频 / 音频）、<b>提示词</b>（保存与临时记录）、<b>模型与配方</b>（模型 / LoRA / 技能）。创作页的输入图片、尾帧、音频与 ref2av 参考列表都可点「素材库」直接选取。</li>
         <li><b>用「技能」复用成熟配方</b>：「技能」页内置示例（Wan 文生视频、MiniMax-H3 文生 / 参考生音视频、MiniMax-H3 Singularity V3 参考生音视频、Qwen-Image 海报），点「套用到创作台」一键填好全部参数；工作台上下文列「快捷配方」也可一键套用。</li>

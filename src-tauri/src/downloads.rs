@@ -12,7 +12,7 @@ pub const STATUS_INTERRUPTED: &str = "interrupted";
 pub const STATUS_COMPLETED: &str = "completed";
 pub const STATUS_FAILED: &str = "failed";
 
-/// 2.10.0：同时下载的默认任务数（超出的任务进入队列，等待空闲槽位自动开始）。
+/// 2.9.2：同时下载的默认任务数（超出的任务进入队列，等待空闲槽位自动开始）。
 pub const DEFAULT_CONCURRENCY: usize = 3;
 /// 同时下载任务数上限（设置中可配置 1..=6）。
 pub const MAX_CONCURRENCY: usize = 6;
@@ -74,7 +74,7 @@ pub fn save(path: &Path, jobs: &[DownloadJob]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let json = serde_json::to_string_pretty(jobs).map_err(|e| format!("序列化下载任务失败：{}", e))?;
+    let json = serde_json::to_string(jobs).map_err(|e| format!("序列化下载任务失败：{}", e))?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json).map_err(|e| format!("写入下载任务临时文件失败：{}", e))?;
     if path.exists() {
@@ -167,14 +167,21 @@ pub fn advance_progress(current: u32, observed: u32) -> u32 {
     current.max(observed.min(99))
 }
 
-/// 2.10.0：下载调度选择器（纯函数，便于单测）。
+/// 2.9.2：下载调度选择器（纯函数，便于单测）。
 /// 返回下一个可以启动的任务下标：优先队列中 `queued`，其次上次中断的 `interrupted`；
-/// 按 `updated_at` 升序（先来先下载），`exclude` 为当前已占用槽位 / 正在启动的任务 id。
-pub fn next_startable_index(jobs: &[DownloadJob], exclude: &[String]) -> Option<usize> {
+/// 按 `updated_at` 升序（先来先下载），`exclude` 为当前已占用槽位 / 正在启动的任务 id，
+/// `busy_targets` 为正在写入的目标目录（避免同一目录并发写入 / 旧进程与重下任务竞争）。
+pub fn next_startable_index_with_busy_targets(jobs: &[DownloadJob], exclude: &[String], busy_targets: &[String]) -> Option<usize> {
     let mut best: Option<(i64, i64, usize)> = None;
     for (idx, job) in jobs.iter().enumerate() {
         if exclude.iter().any(|id| id == &job.id) {
             continue;
+        }
+        if !job.target_dir.trim().is_empty() {
+            let key = target_dir_key(&job.target_dir);
+            if busy_targets.iter().any(|t| t == &key) {
+                continue;
+            }
         }
         let priority = match job.status.as_str() {
             STATUS_QUEUED => 0,
@@ -187,6 +194,77 @@ pub fn next_startable_index(jobs: &[DownloadJob], exclude: &[String]) -> Option<
         }
     }
     best.map(|b| b.2)
+}
+
+/// 兼容旧调用：无目标目录互斥的调度选择。
+#[cfg(test)]
+pub fn next_startable_index(jobs: &[DownloadJob], exclude: &[String]) -> Option<usize> {
+    next_startable_index_with_busy_targets(jobs, exclude, &[])
+}
+
+/// 目标目录比较键：统一分隔符、去掉末尾分隔符并忽略 Windows 大小写。
+pub fn target_dir_key(dir: &str) -> String {
+    dir.trim()
+        .trim_matches('"')
+        .trim_end_matches(|c| c == '\\' || c == '/')
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+/// 从任务里取出可以优先续传的具体下载源（旧配置遗留 source=hf-mirror 等、或 auto 已解析的任务）。
+pub fn concrete_job_source(job: &DownloadJob) -> Option<String> {
+    let resolved = job.resolved_source.trim().to_lowercase();
+    if crate::dl_source::is_valid_source(&resolved) && resolved != crate::dl_source::SOURCE_AUTO {
+        return Some(resolved);
+    }
+    let src = crate::dl_source::normalize_source(&job.source);
+    if src != crate::dl_source::SOURCE_AUTO {
+        Some(src)
+    } else {
+        None
+    }
+}
+
+/// 查找可复用的同模型下载任务（纯函数，便于单测）：返回最合适的任务下标。
+/// 匹配条件：同仓库 / 目标目录 / include；source 精确匹配，或 source=auto 请求匹配旧版
+/// 具体源（huggingface / hf-mirror / modelscope）且未带 resolved_source 的遗留任务。
+/// 排序：精确 source 优先于遗留任务；可续传（非 completed 且 0<progress<100）优先；较新的优先。
+pub fn find_download_job_index(
+    jobs: &[DownloadJob],
+    repo: &str,
+    source_norm: &str,
+    target_dir: &str,
+    includes: &[String],
+) -> Option<usize> {
+    let req_inc: Vec<&str> = includes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let mut best: Option<((u8, u8, i64), usize)> = None;
+    for (idx, job) in jobs.iter().enumerate() {
+        if job.kind != "model" || job.repo != repo || job.target_dir != target_dir {
+            continue;
+        }
+        let job_inc: Vec<&str> = job.include.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if job_inc != req_inc {
+            continue;
+        }
+        let job_source = crate::dl_source::normalize_source(&job.source);
+        let exact = job_source == source_norm;
+        let legacy = source_norm == crate::dl_source::SOURCE_AUTO
+            && job.resolved_source.trim().is_empty()
+            && job_source != crate::dl_source::SOURCE_AUTO;
+        if !exact && !legacy {
+            continue;
+        }
+        let resumable = job.status != STATUS_COMPLETED && job.progress > 0 && job.progress < 100;
+        let score = (
+            if exact { 0 } else { 1 },
+            if resumable { 0 } else { 1 },
+            i64::MAX - job.updated_at.max(0),
+        );
+        if best.map(|b| score < b.0).unwrap_or(true) {
+            best = Some((score, idx));
+        }
+    }
+    best.map(|b| b.1)
 }
 
 /// 任务进入终态时的字段更新。`run_state` 为 Runtime 的终态：success | failed | cancelled。
@@ -220,6 +298,19 @@ pub fn apply_terminal(job: &mut DownloadJob, run_state: &str, error: &str, now: 
         }
     }
     job.updated_at = now;
+}
+
+/// `finish_download` 专用：只更新仍属于本次运行的任务状态，避免旧进程结束覆盖「暂停后立刻继续」
+/// 已经改回 queued 的任务；cancelled 只对仍处于 running / paused 的任务生效。
+pub fn apply_terminal_if_current(job: &mut DownloadJob, run_state: &str, error: &str, now: i64) -> bool {
+    if job.status == STATUS_QUEUED {
+        return false;
+    }
+    if run_state == "cancelled" && !matches!(job.status.as_str(), STATUS_RUNNING | STATUS_PAUSED) {
+        return false;
+    }
+    apply_terminal(job, run_state, error, now);
+    true
 }
 
 #[cfg(test)]
@@ -404,6 +495,8 @@ mod tests {
         let path = dir.join("download-tasks.json");
         let jobs = vec![sample("dl-run", STATUS_RUNNING), sample("dl-pause", STATUS_PAUSED), sample("dl-done", STATUS_COMPLETED)];
         save(&path, &jobs).expect("save");
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains('\n'), "download state must be compact JSON without pretty indentation");
         let restored = restore_interrupted(&path);
         assert_eq!(restored.len(), 3);
         assert_eq!(restored[0].status, STATUS_INTERRUPTED);
@@ -415,5 +508,82 @@ mod tests {
         let again = load(&path);
         assert_eq!(again[0].status, STATUS_INTERRUPTED);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminal_finish_does_not_overwrite_requeued_job() {
+        // 暂停后立刻继续：状态已变回 queued，旧进程结束的 cancelled 结果不能覆盖它
+        let mut requeued = sample("dl-requeue", STATUS_QUEUED);
+        requeued.progress = 42;
+        assert!(!apply_terminal_if_current(&mut requeued, "cancelled", "", 20));
+        assert_eq!(requeued.status, STATUS_QUEUED);
+        assert_eq!(requeued.progress, 42);
+        assert!(!apply_terminal_if_current(&mut requeued, "success", "", 21));
+        assert_eq!(requeued.status, STATUS_QUEUED);
+
+        // 仍处于 running / paused 的任务收到 cancelled 时保留原有语义：变为 paused 可续传
+        let mut running = sample("dl-running", STATUS_RUNNING);
+        assert!(apply_terminal_if_current(&mut running, "cancelled", "", 22));
+        assert_eq!(running.status, STATUS_PAUSED);
+        let mut paused = sample("dl-paused", STATUS_PAUSED);
+        assert!(apply_terminal_if_current(&mut paused, "cancelled", "", 23));
+        assert_eq!(paused.status, STATUS_PAUSED);
+    }
+
+    #[test]
+    fn scheduler_respects_target_dir_mutex_for_duplicate_downloads() {
+        let mut a = sample("dl-target-a", STATUS_QUEUED);
+        a.target_dir = "D:\\models\\SameDir\\".to_string();
+        a.updated_at = 1;
+        let mut b = sample("dl-target-b", STATUS_QUEUED);
+        b.target_dir = "d:/models/samedir".to_string();
+        b.updated_at = 2;
+        let mut c = sample("dl-target-c", STATUS_QUEUED);
+        c.target_dir = "D:\\models\\OtherDir".to_string();
+        c.updated_at = 3;
+        let jobs = vec![a, b, c];
+        assert_eq!(target_dir_key("D:\\models\\SameDir\\"), "d:\\models\\samedir");
+        let busy = vec![target_dir_key("d:/models/samedir/")];
+        assert_eq!(next_startable_index_with_busy_targets(&jobs, &[], &busy), Some(2));
+        let busy_other = vec![target_dir_key("D:\\models\\OtherDir")];
+        assert_eq!(next_startable_index_with_busy_targets(&jobs, &[], &busy_other), Some(0));
+        let busy_all = vec![target_dir_key("d:/models/samedir"), target_dir_key("d:/models/otherdir")];
+        assert_eq!(next_startable_index_with_busy_targets(&jobs, &[], &busy_all), None);
+    }
+
+    #[test]
+    fn auto_request_reuses_legacy_concrete_source_job_before_creating_new_one() {
+        let mut legacy = sample("dl-legacy", STATUS_PAUSED);
+        legacy.source = "hf-mirror".to_string();
+        legacy.resolved_source.clear();
+        legacy.updated_at = 50;
+        let legacy_idx = 0;
+
+        let mut exact_old = sample("dl-auto-old", STATUS_PAUSED);
+        exact_old.source = "auto".to_string();
+        exact_old.resolved_source = "hf-mirror".to_string();
+        exact_old.progress = 0;
+        exact_old.updated_at = 100;
+
+        let mut exact_new = sample("dl-auto-new", STATUS_PAUSED);
+        exact_new.source = "auto".to_string();
+        exact_new.resolved_source = "hf-mirror".to_string();
+        exact_new.progress = 65;
+        exact_new.updated_at = 10;
+
+        let mut wrong_source = sample("dl-other-source", STATUS_PAUSED);
+        wrong_source.source = "modelscope".to_string();
+        wrong_source.resolved_source.clear();
+        wrong_source.updated_at = 999;
+
+        let jobs = vec![legacy, exact_old, exact_new, wrong_source];
+        // 精确 auto 匹配优先于遗留任务；同为精确匹配时可续传优先于较新
+        assert_eq!(find_download_job_index(&jobs, &jobs[0].repo, "auto", &jobs[0].target_dir, &[]), Some(2));
+        // 仅有遗留任务时 auto 请求复用旧具体源任务（保留断点），而不是新建
+        let only_legacy = vec![jobs[0].clone()];
+        assert_eq!(find_download_job_index(&only_legacy, &only_legacy[0].repo, "auto", &only_legacy[0].target_dir, &[]), Some(legacy_idx));
+        assert_eq!(concrete_job_source(&only_legacy[0]).as_deref(), Some("hf-mirror"));
+        // 显式 huggingface 请求不应匹配 hf-mirror 遗留任务
+        assert_eq!(find_download_job_index(&only_legacy, &only_legacy[0].repo, "huggingface", &only_legacy[0].target_dir, &[]), None);
     }
 }

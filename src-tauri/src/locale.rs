@@ -1,5 +1,5 @@
 //! 外挂语言包（UX-I18N-01）：
-//! - 简体中文内置（编译期内嵌 frontend/locales/zh-CN.json，源文键字典）
+//! - 简体中文内置（编译期内嵌 locales/zh-CN.json，源文键字典）
 //! - 其他语言由数据目录 / exe 同级 `locales/` 下的 `<code>.json.br`（Brotli，优先）或 `<code>.json`（回落）提供
 //! - 语言列表动态扫描两种后缀，不写死数量；界面不区分「内置 / 外挂」
 
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const ZH_CN_JSON: &str = include_str!("../../frontend/locales/zh-CN.json");
+const ZH_CN_JSON: &str = include_str!("../../locales/zh-CN.json");
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
