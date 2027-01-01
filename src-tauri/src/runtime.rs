@@ -628,12 +628,38 @@ impl Runtime {
         if status == "cancelled" {
             error = "已手动停止".to_string();
         } else if status == "failed" && error.is_empty() {
-            let what = if kind == "prep" { "准备流程" } else { "推理进程" };
+            let what = if kind == "prep" {
+                "准备流程"
+            } else if kind == "download" {
+                "下载进程"
+            } else {
+                "推理进程"
+            };
             error = format!(
                 "{}退出码 {}（详见运行日志）",
                 what,
                 exit_code.map(|c| c.to_string()).unwrap_or_else(|| "未知".to_string())
             );
+            // 2.9.2：下载任务因缺 Python 包（如 huggingface_hub / modelscope）失败时，
+            // 给出可操作的中文提示，而不是只显示「下载进程退出码 1」。
+            if kind == "download" {
+                let missing = {
+                    let inner = self.inner.lock().await;
+                    missing_module_from_lines(
+                        inner
+                            .log_tail
+                            .iter()
+                            .filter(|l| l.ts >= started_at)
+                            .map(|l| l.line.as_str()),
+                    )
+                };
+                if let Some(module) = missing {
+                    error = format!(
+                        "缺少模型下载依赖 {}：请在「环境与设置」点击安装 / 补齐引擎依赖后重试（详见运行日志）",
+                        module
+                    );
+                }
+            }
         }
 
         let mut output_path = String::new();
@@ -1063,7 +1089,12 @@ impl Runtime {
             return Err("目标目录不能为空：请先在「环境与设置」中填写模型根目录".to_string());
         }
         let source_norm = job.source.trim().to_lowercase();
-        let (args, display_name) = build_download_command(&job.repo, &source_norm, &job.target_dir, &job.include);
+        let hf_cli = if source_norm == "modelscope" {
+            ""
+        } else {
+            resolve_hf_cli_module(py).await
+        };
+        let (args, display_name) = build_download_command(&job.repo, &source_norm, &job.target_dir, &job.include, hf_cli);
         let _ = fs::create_dir_all(&job.target_dir);
 
         let task_id = job.id.clone();
@@ -1409,13 +1440,54 @@ async fn pump_reader<R: AsyncRead + Unpin>(
     let _ = stream;
 }
 
+/// 从运行日志中提取 Python `ModuleNotFoundError: No module named 'x'` 的模块名。
+/// 下载任务失败时用于把裸退出码换成可操作的提示（2.9.2）。
+fn missing_module_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    const MARK: &str = "No module named '";
+    for line in lines {
+        if let Some(pos) = line.find(MARK) {
+            let rest = &line[pos + MARK.len()..];
+            if let Some(end) = rest.find('\'') {
+                let module = rest[..end].trim();
+                if !module.is_empty() {
+                    return Some(module.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 2.9.2：按 venv 实际安装的 huggingface_hub 版本选择可用的下载 CLI 模块。
+/// huggingface_hub >= 1.0 已移除 `huggingface_hub.commands.huggingface_cli`，改为 `python -m huggingface_hub.cli.hf`；
+/// 旧版 0.x 只有旧模块。探测失败（如未安装）时返回新模块，由运行日志给出缺依赖提示。
+pub(crate) async fn resolve_hf_cli_module(py: &str) -> &'static str {
+    const NEW_MODULE: &str = "huggingface_hub.cli.hf";
+    const OLD_MODULE: &str = "huggingface_hub.commands.huggingface_cli";
+    let code = "import importlib.util as u; print('NEW' if u.find_spec('huggingface_hub.cli.hf') is not None else ('OLD' if u.find_spec('huggingface_hub.commands.huggingface_cli') is not None else 'MISSING'))";
+    let args = vec![
+        "-I".to_string(),
+        "-B".to_string(),
+        "-X".to_string(),
+        "utf8".to_string(),
+        "-c".to_string(),
+        code.to_string(),
+    ];
+    match process::run_capture(py, &args, None, &[], std::time::Duration::from_secs(20)).await {
+        Ok(out) if out.stdout.trim() == "OLD" => OLD_MODULE,
+        _ => NEW_MODULE,
+    }
+}
+
 /// 组装模型下载命令：HuggingFace / hf-mirror 支持 `--include <glob>` 只下载指定文件（如只取大仓库里的 BF16 权重）；
 /// ModelScope 使用 `modelscope.cli.cli download --model … --local_dir …`（暂不支持 include）。
+/// `hf_cli_module` 由 [`resolve_hf_cli_module`] 按 huggingface_hub 版本解析（新：`huggingface_hub.cli.hf`，旧：`huggingface_hub.commands.huggingface_cli`）。
 pub(crate) fn build_download_command(
     repo: &str,
     source_norm: &str,
     target_dir: &str,
     include: &[String],
+    hf_cli_module: &str,
 ) -> (Vec<String>, String) {
     let includes: Vec<String> = include
         .iter()
@@ -1437,9 +1509,10 @@ pub(crate) fn build_download_command(
         );
     }
     let label = if source_norm == "hf-mirror" { "HuggingFace · hf-mirror 镜像" } else { "HuggingFace" };
+    let module = if hf_cli_module.trim().is_empty() { "huggingface_hub.cli.hf" } else { hf_cli_module.trim() };
     let mut args: Vec<String> = vec![
         "-m".into(),
-        "huggingface_hub.commands.huggingface_cli".into(),
+        module.into(),
         "download".into(),
         repo.to_string(),
     ];
@@ -1458,7 +1531,9 @@ mod tests {
 
     #[test]
     fn download_command_plain_and_include() {
-        let (args, name) = build_download_command("Wan-AI/Wan2.1-T2V-1.3B", "hf-mirror", "D:\\models\\wan", &[]);
+        let (args, name) = build_download_command("Wan-AI/Wan2.1-T2V-1.3B", "hf-mirror", "D:\\models\\wan", &[], "huggingface_hub.cli.hf");
+        assert_eq!(args[0], "-m");
+        assert_eq!(args[1], "huggingface_hub.cli.hf");
         assert!(name.contains("hf-mirror"));
         assert!(args.windows(2).any(|w| w == ["download", "Wan-AI/Wan2.1-T2V-1.3B"]));
         assert!(!args.iter().any(|a| a == "--include"));
@@ -1471,6 +1546,7 @@ mod tests {
             "hf-mirror",
             "D:\\models\\MiniMax-H3-Singularity-V3\\editing",
             &inc,
+            "huggingface_hub.cli.hf",
         );
         let inc_pos = args2.iter().position(|a| a == "--include").expect("--include present");
         assert_eq!(args2[inc_pos + 1], "Minimax-h3_Singularity_ref2va_v3_bf16.safetensors");
@@ -1481,11 +1557,39 @@ mod tests {
     #[test]
     fn download_command_modelscope_ignores_include() {
         let inc = vec!["x.safetensors".to_string()];
-        let (args, name) = build_download_command("MiniMax/MiniMax-H3", "modelscope", "D:\\models\\h3", &inc);
+        let (args, name) = build_download_command("MiniMax/MiniMax-H3", "modelscope", "D:\\models\\h3", &inc, "");
         assert!(name.contains("ModelScope"));
         assert!(args.windows(2).any(|w| w == ["--model", "MiniMax/MiniMax-H3"]));
         assert!(args.iter().any(|a| a == "--local_dir"));
         assert!(!args.iter().any(|a| a == "--include"));
+    }
+
+    #[test]
+    fn download_command_uses_requested_hf_cli_module_with_legacy_fallback() {
+        // 2.9.2：新版 huggingface_hub 用 `huggingface_hub.cli.hf`，旧版 0.x 仍回退旧模块。
+        let inc: Vec<String> = Vec::new();
+        let (args_new, _) = build_download_command("org/repo", "huggingface", "D:\\models\\x", &inc, "huggingface_hub.cli.hf");
+        assert_eq!(args_new[1], "huggingface_hub.cli.hf");
+        let (args_old, _) = build_download_command("org/repo", "hf-mirror", "D:\\models\\x", &inc, "huggingface_hub.commands.huggingface_cli");
+        assert_eq!(args_old[1], "huggingface_hub.commands.huggingface_cli");
+        let (args_empty, _) = build_download_command("org/repo", "huggingface", "D:\\models\\x", &inc, "");
+        assert_eq!(args_empty[1], "huggingface_hub.cli.hf");
+        let (args_ms, _) = build_download_command("org/repo", "modelscope", "D:\\models\\x", &inc, "ignored");
+        assert_eq!(args_ms[1], "modelscope.cli.cli");
+    }
+
+    #[test]
+    fn missing_module_parser_extracts_python_module() {
+        let lines = [
+            "Traceback (most recent call last):",
+            "ModuleNotFoundError: No module named 'modelscope'",
+        ];
+        assert_eq!(missing_module_from_lines(lines.iter().copied()), Some("modelscope".to_string()));
+        let lines2 = ["... No module named 'huggingface_hub' ..."];
+        assert_eq!(missing_module_from_lines(lines2.iter().copied()), Some("huggingface_hub".to_string()));
+        let none: [&str; 2] = ["ok", "done"];
+        assert_eq!(missing_module_from_lines(none.iter().copied()), None);
+        assert_eq!(missing_module_from_lines(["No module named ''"].iter().copied()), None);
     }
 
     #[test]

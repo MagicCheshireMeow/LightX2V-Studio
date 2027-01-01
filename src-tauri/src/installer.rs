@@ -364,6 +364,14 @@ try:
     print('LXV=' + m.version('lightx2v'))
 except Exception:
     pass
+try:
+    print('HFHUB=' + ('1' if importlib.util.find_spec('huggingface_hub') is not None else '0'))
+except Exception:
+    print('HFHUB=0')
+try:
+    print('MODELSCOPE=' + ('1' if importlib.util.find_spec('modelscope') is not None else '0'))
+except Exception:
+    print('MODELSCOPE=0')
 "#;
 
 #[derive(Default, Debug, Clone)]
@@ -377,6 +385,9 @@ struct RuntimeProbe {
     origin: String,
     lxv: String,
     torch_error: String,
+    /// 2.9.2: venv 内是否可导入 huggingface_hub / modelscope（模型下载 CLI 依赖）
+    hfhub: bool,
+    modelscope: bool,
 }
 
 fn parse_runtime_probe(stdout: &str) -> RuntimeProbe {
@@ -400,6 +411,10 @@ fn parse_runtime_probe(stdout: &str) -> RuntimeProbe {
             p.lxv = v.trim().to_string();
         } else if let Some(v) = line.strip_prefix("TORCH_ERR=") {
             p.torch_error = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("HFHUB=") {
+            p.hfhub = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("MODELSCOPE=") {
+            p.modelscope = v.trim() == "1";
         }
     }
     p
@@ -783,27 +798,26 @@ async fn probe_python_version(py: &Path) -> Option<String> {
     }
 }
 
-async fn probe_runtime(py: &Path, lx_dir: Option<&Path>) -> RuntimeProbe {
-    let mut envs = vec![
-        ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
-        ("PYTHONUTF8".to_string(), "1".to_string()),
-        ("PYTHONUNBUFFERED".to_string(), "1".to_string()),
-        // 探测只在 venv 里执行：禁止写字节码，避免把 __pycache__ 写回基础便携运行时
-        ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()),
-    ];
-    if let Some(dir) = lx_dir {
-        if dir.is_dir() {
-            let mut parts = vec![dir.to_string_lossy().to_string()];
-            if let Ok(existing) = std::env::var("PYTHONPATH") {
-                if !existing.trim().is_empty() {
-                    parts.push(existing);
-                }
-            }
-            envs.push(("PYTHONPATH".to_string(), parts.join(";")));
-        }
-    }
-    let args = vec!["-c".to_string(), build_probe_script().to_string()];
-    match run_capture(&py.to_string_lossy(), &args, None, &envs, Duration::from_secs(60)).await {
+/// 2.9.2：运行时探测参数。调用方绝不注入引擎源码目录：
+/// 旧实现把 engine_dir 放进 PYTHONPATH，导致 `importlib.util.find_spec('lightx2v')` 总能命中源码目录，
+/// 把「未安装」误判为「已安装」——第 5 步被跳过，venv 里实际没有 lightx2v 及其依赖
+/// （huggingface_hub 等），随后模型下载 / 推理以 ModuleNotFoundError 失败。
+/// `-I`（隔离模式）忽略外部 PYTHONPATH / 用户 site 与当前目录，只认 venv 自己安装的包；
+/// `-B` 不写字节码；`-X utf8` 让含中文的路径正常输出。
+fn probe_args() -> Vec<String> {
+    vec![
+        "-I".to_string(),
+        "-B".to_string(),
+        "-X".to_string(),
+        "utf8".to_string(),
+        "-c".to_string(),
+        build_probe_script().to_string(),
+    ]
+}
+
+async fn probe_runtime(py: &Path) -> RuntimeProbe {
+    let args = probe_args();
+    match run_capture(&py.to_string_lossy(), &args, None, &[], Duration::from_secs(60)).await {
         Ok(out) => parse_runtime_probe(&out.stdout),
         Err(err) => RuntimeProbe {
             torch_error: err,
@@ -905,7 +919,7 @@ pub async fn engine_status(env: &EnvConfig, prefs: &InstallPrefs, installer: &In
     st.free_space_gb = free_space_bytes(&engine_path).map(|b| (b as f64) / 1024.0 / 1024.0 / 1024.0).unwrap_or(0.0);
 
     if st.venv_exists {
-        let probe = probe_runtime(&venv_py, Some(&engine_path)).await;
+        let probe = probe_runtime(&venv_py).await;
         st.python_version = probe.version.clone();
         st.torch_installed = !probe.torch.is_empty();
         st.torch_version = probe.torch.clone();
@@ -1364,7 +1378,7 @@ impl Installer {
                 .await;
             } else {
                 let index = torch_index_url(&cuda, &opts.torch_mirror)?;
-                let existing = probe_runtime(&venv_py, Some(engine_dir)).await;
+                let existing = probe_runtime(&venv_py).await;
                 let already = !opts.reinstall
                     && !existing.torch.is_empty()
                     && torch_target_matches(&existing.torch_cuda, &existing.torch_xpu, &cuda);
@@ -1410,7 +1424,7 @@ impl Installer {
                         return Err(format!("PyTorch 安装失败（退出码 {}）。可在上方切换 PyTorch 下载源 / CUDA / XPU 目标后重试，或查看 install.log 末尾。", code));
                     }
                     bail_if_cancelled!();
-                    let probe = probe_runtime(&venv_py, Some(engine_dir)).await;
+                    let probe = probe_runtime(&venv_py).await;
                     if probe.torch.is_empty() {
                         return Err(format!("PyTorch 安装后仍无法导入：{}", probe.torch_error));
                     }
@@ -1452,9 +1466,13 @@ impl Installer {
             self.set_step("lightx2v", "skipped", "已勾选跳过 LightX2V 依赖安装（仅获取源码）").await;
         } else {
             self.set_step("lightx2v", "running", "检查 lightx2v 安装状态…").await;
-            let existing = probe_runtime(&venv_py, Some(engine_dir)).await;
+            let existing = probe_runtime(&venv_py).await;
+            let mut lx_installed = false;
+            let mut lx_message = String::new();
             if !opts.reinstall && (!existing.origin.is_empty() || !existing.lxv.is_empty()) {
-                self.set_step("lightx2v", "skipped", &format!("已安装：{}", if existing.origin.is_empty() { format!("lightx2v {}", existing.lxv) } else { existing.origin.clone() })).await;
+                lx_installed = true;
+                lx_message = format!("已安装：{}", if existing.origin.is_empty() { format!("lightx2v {}", existing.lxv) } else { existing.origin.clone() });
+                self.set_step("lightx2v", "skipped", &lx_message).await;
             } else {
                 let idx = pypi_index_url(&opts.pypi_mirror, &opts.custom_pypi_url)?;
                 let mut pargs = vec![
@@ -1481,11 +1499,75 @@ impl Installer {
                     return Err(format!("LightX2V 依赖安装失败（退出码 {}）。可在上方切换 PyPI 源后重试，或查看 install.log 末尾。", code));
                 }
                 bail_if_cancelled!();
-                let probe = probe_runtime(&venv_py, Some(engine_dir)).await;
+                let probe = probe_runtime(&venv_py).await;
                 if probe.origin.is_empty() && probe.lxv.is_empty() {
                     self.set_step("lightx2v", "warning", "pip 已返回成功，但未检测到 lightx2v 可导入：请查看 install.log").await;
                 } else {
-                    self.set_step("lightx2v", "success", &format!("lightx2v {}{}", if probe.lxv.is_empty() { read_engine_version(engine_dir) } else { probe.lxv.clone() }, if probe.origin.is_empty() { String::new() } else { format!(" · {}", probe.origin) })).await;
+                    lx_installed = true;
+                    lx_message = format!("lightx2v {}{}", if probe.lxv.is_empty() { read_engine_version(engine_dir) } else { probe.lxv.clone() }, if probe.origin.is_empty() { String::new() } else { format!(" · {}", probe.origin) });
+                    self.set_step("lightx2v", "success", &lx_message).await;
+                }
+            }
+
+            // 2.9.2：补齐「模型下载」依赖。`pip install -e .` 只按 pyproject 的 dependencies 安装
+            //（含 huggingface-hub，但不含 modelscope）；而模型库的 ModelScope 下载源直接调用
+            // `python -m modelscope.cli.cli`，缺失时下载会以 ModuleNotFoundError 失败。
+            if lx_installed {
+                let after = probe_runtime(&venv_py).await;
+                let mut need: Vec<&str> = Vec::new();
+                if !after.hfhub {
+                    need.push("huggingface_hub");
+                }
+                if !after.modelscope {
+                    need.push("modelscope");
+                }
+                if !need.is_empty() {
+                    let idx = pypi_index_url(&opts.pypi_mirror, &opts.custom_pypi_url)?;
+                    let mut pargs = vec![
+                        "-m".to_string(),
+                        "pip".to_string(),
+                        "install".to_string(),
+                        "--upgrade".to_string(),
+                        "--disable-pip-version-check".to_string(),
+                        "--no-input".to_string(),
+                    ];
+                    if pip_resume {
+                        pargs.push("--resume-retries".to_string());
+                        pargs.push("5".to_string());
+                    }
+                    pargs.extend(need.iter().map(|s| s.to_string()));
+                    if let Some(url) = idx {
+                        pargs.push("-i".to_string());
+                        pargs.push(url);
+                    }
+                    self.push_log("stdout", "-- 模型下载依赖（huggingface_hub / modelscope）不完整，自动补齐…").await;
+                    self.push_log("stdout", &format!("$ venv-python {}", pargs.join(" "))).await;
+                    self.set_step("lightx2v", "running", &format!("安装模型下载依赖（{}）…", need.join(" / "))).await;
+                    let code = self.run_stream(&venv_py.to_string_lossy(), &pargs, Some(engine_dir), &pip_envs(), None).await?;
+                    bail_if_cancelled!();
+                    let missing_after: Vec<&str> = if code == 0 {
+                        let done = probe_runtime(&venv_py).await;
+                        let mut left: Vec<&str> = Vec::new();
+                        if !done.hfhub {
+                            left.push("huggingface_hub");
+                        }
+                        if !done.modelscope {
+                            left.push("modelscope");
+                        }
+                        left
+                    } else {
+                        Vec::new()
+                    };
+                    if code == 0 && missing_after.is_empty() {
+                        self.set_step("lightx2v", "success", &format!("{}（已补齐模型下载依赖 huggingface_hub / modelscope）", lx_message)).await;
+                    } else {
+                        let reason = if code != 0 {
+                            format!("退出码 {}", code)
+                        } else {
+                            format!("仍缺少 {}", missing_after.join(" / "))
+                        };
+                        self.set_step("lightx2v", "warning", &format!("模型下载依赖未补齐（{}）：可切换 PyPI 源后再次点击安装 / 补齐，或查看 install.log 末尾", reason)).await;
+                    }
                 }
             }
         }
@@ -2027,6 +2109,33 @@ mod tests {
     fn probe_script_keeps_indentation() {
         assert!(build_probe_script().contains("\ntry:\n    import torch\n"));
         assert!(build_probe_script().contains("\n    print('TORCH=' + str(torch.__version__))\n"));
+        assert!(build_probe_script().contains("\n    print('HFHUB=' + ('1' if importlib.util.find_spec('huggingface_hub') is not None else '0'))\n"));
+        assert!(build_probe_script().contains("\n    print('MODELSCOPE=' + ('1' if importlib.util.find_spec('modelscope') is not None else '0'))\n"));
+    }
+
+    #[test]
+    fn probe_runtime_never_injects_engine_source_into_pythonpath() {
+        // 2.9.2 回归：探测必须隔离 venv，否则源码目录会让 lightx2v 永远「已安装」，第 5 步被跳过。
+        let args = probe_args();
+        assert_eq!(args[0], "-I", "isolated mode required: {args:?}");
+        assert!(args.contains(&"-B".to_string()), "-B required: {args:?}");
+        assert!(args.iter().any(|a| a == "-X"), "-X utf8 required: {args:?}");
+        assert_eq!(args.first().map(String::as_str), Some("-I"));
+    }
+
+    #[test]
+    fn runtime_probe_parse_download_deps() {
+        let p = parse_runtime_probe("VERSION=3.12.16\nTORCH=2.16.0+xpu\nTORCH_XPU=2.16.0\nXPU_AVAIL=1\nORIGIN=\nLXV=\nHFHUB=1\nMODELSCOPE=0\n");
+        assert!(p.hfhub);
+        assert!(!p.modelscope);
+        assert!(p.origin.is_empty(), "source-tree origin must stay empty");
+        let p2 = parse_runtime_probe("VERSION=3.12.16\nHFHUB=0\nMODELSCOPE=1\n");
+        assert!(!p2.hfhub);
+        assert!(p2.modelscope);
+        // 旧版本输出不含这两行时按未安装处理（触发补齐）
+        let p3 = parse_runtime_probe("VERSION=3.12.16\n");
+        assert!(!p3.hfhub);
+        assert!(!p3.modelscope);
     }
 
     #[test]

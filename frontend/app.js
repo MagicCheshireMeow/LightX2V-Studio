@@ -1851,9 +1851,9 @@
     }
     const inc = item.include ? ` --include "${item.include}"` : "";
     if (DL_SOURCE === "hf-mirror") {
-      return `set HF_ENDPOINT=https://hf-mirror.com && "${py}" -m huggingface_hub.commands.huggingface_cli download ${repo}${inc} --local-dir "${target}"`;
+      return `set HF_ENDPOINT=https://hf-mirror.com && "${py}" -m huggingface_hub.cli.hf download ${repo}${inc} --local-dir "${target}"`;
     }
-    return `"${py}" -m huggingface_hub.commands.huggingface_cli download ${repo}${inc} --local-dir "${target}"`;
+    return `"${py}" -m huggingface_hub.cli.hf download ${repo}${inc} --local-dir "${target}"`;
   }
 
   function fmtGb(v) {
