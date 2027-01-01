@@ -137,11 +137,34 @@ pub fn parse_percent(line: &str) -> Option<u32> {
     None
 }
 
-/// 运行中进度取最近一次观测值（0..=99；真正退出码 0 才置 100%）。
-/// 2.10.0：HF / ModelScope 多文件下载时，每个文件或「Fetching」汇总条会重新从 0% 开始，
-/// 因此允许进度回落到新观测值，避免早期小文件 100% 把整体进度永久卡在 99%。
-pub fn advance_progress(_current: u32, observed: u32) -> u32 {
-    observed.min(99)
+/// 只解析「完整模型」级别的汇总进度行，忽略单文件进度条 / 重建字节条：
+/// - HuggingFace / hf-mirror：`Fetching 10 files:  70%|...| 7/10 [..]`（整仓文件计数）
+/// - ModelScope：`Downloading:  45%|...| 5/11 [..]`（整仓文件计数；注意冒号，单文件旧格式为 `Downloading [file]:`）
+/// - 兼容简单整体输出：`Downloading 12%`
+/// 返回 None 的行（`model.safetensors: 45%`、`Reconstructing (incomplete total...): 4%`、
+/// `Reconstruction complete: 100%`、`Downloading bytes` 等）仅用于更新当前文件 / 字节详情，不得改写整体进度。
+pub fn parse_overall_percent(line: &str) -> Option<u32> {
+    let t = line.trim_start();
+    if t.starts_with("Fetching ") && t.contains(" files:") {
+        return parse_percent(t);
+    }
+    if t.starts_with("Downloading:") {
+        return parse_percent(t);
+    }
+    if t.starts_with("Downloading ")
+        && !t.starts_with("Downloading bytes")
+        && !t.starts_with("Downloading [")
+    {
+        return parse_percent(t);
+    }
+    None
+}
+
+/// 运行中整体进度只增不减（0..=99；真正退出码 0 才置 100%）。
+/// 单文件进度条、多线程并发文件条与 Reconstructing 重建条都会反复回到 0%，
+/// 不能作为模型整体进度；整体进度只由 `parse_overall_percent` 的汇总条驱动。
+pub fn advance_progress(current: u32, observed: u32) -> u32 {
+    current.max(observed.min(99))
 }
 
 /// 2.10.0：下载调度选择器（纯函数，便于单测）。
@@ -236,12 +259,85 @@ mod tests {
     }
 
     #[test]
+    fn overall_progress_uses_model_summary_and_ignores_per_file_bars() {
+        // 整体进度只认 HuggingFace「Fetching N files」与 ModelScope「Downloading: n/N」汇总条
+        assert_eq!(parse_overall_percent("Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]"), Some(0));
+        assert_eq!(parse_overall_percent("Fetching 10 files:  70%|███████   | 7/10 [00:05<00:03,  1.22s/it]"), Some(70));
+        assert_eq!(parse_overall_percent("Downloading:  45%|████▌     | 5/11 [00:01<00:01,  3.63file/s]"), Some(45));
+        assert_eq!(parse_overall_percent("Downloading 12%"), Some(12));
+        // 单文件进度条 / 重建进度 / 字节速率 / 旧版单文件 desc 都不能改写整体进度
+        assert_eq!(parse_overall_percent("config.json:   0%|          | 0.00/662 [00:00<?, ?B/s]"), None);
+        assert_eq!(parse_overall_percent("pytorch_model.bin:  15%|█▌        | 387k/2.51M [00:00<00:01, 1.91MB/s]"), None);
+        assert_eq!(parse_overall_percent("Reconstructing (incomplete total...):   4%|▎         | 1.01MB / 28.2MB,  103kB/s"), None);
+        assert_eq!(parse_overall_percent("Reconstruction complete: 100%|██████████| 28.2MB / 28.2MB, 4.25MB/s"), None);
+        assert_eq!(parse_overall_percent("Downloading bytes: ▏         |  433kB,  518kB/s"), None);
+        assert_eq!(parse_overall_percent("Downloading [pytorch_model.bin]: 15%|█▌ | 387k/2.51M"), None);
+    }
+
+    #[test]
     fn progress_tracks_latest_value_and_caps_before_completion() {
         assert_eq!(advance_progress(0, 33), 33);
-        assert_eq!(advance_progress(33, 10), 10, "multi-file CLI bars restart from 0%");
+        assert_eq!(advance_progress(33, 10), 33, "整体进度不允许被单文件回退");
         assert_eq!(advance_progress(60, 100), 99);
         assert_eq!(advance_progress(99, 100), 99);
-        assert_eq!(advance_progress(99, 5), 5);
+        assert_eq!(advance_progress(99, 5), 99);
+    }
+
+    #[test]
+    fn model_progress_sequence_never_resets_on_per_file_lines() {
+        // 取自 2.9.2 真实下载日志的混合顺序（HF Fetching + Reconstructing + 单文件；ModelScope Downloading + 并发单文件）
+        let hf_sequence = [
+            "Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]",
+            "Reconstructing (incomplete total...): 100%|██████████|   737B /   737B",
+            "Fetching 10 files:  10%|█         | 1/10 [00:00<00:05,  1.59it/s]",
+            "Reconstructing (incomplete total...):   5%|▌         |   737B / 13.7kB",
+            "Reconstructing (incomplete total...):  96%|█████████▌| 13.7kB / 14.2kB",
+            "Fetching 10 files:  30%|███       | 3/10 [00:01<00:02,  2.79it/s]",
+            "Reconstructing (incomplete total...):   3%|▎         | 14.2kB /  464kB",
+            "Reconstructing (incomplete total...):   0%|          | 14.2kB / 27.7MB",
+            "Reconstructing (incomplete total...):   4%|▎         | 1.01MB / 28.2MB,  103kB/s",
+            "Fetching 10 files:  70%|███████   | 7/10 [00:05<00:03,  1.22s/it]",
+            "Fetching 10 files:  90%|█████████ | 9/10 [00:05<00:00,  1.35it/s]",
+            "Reconstructing (incomplete total...): 100%|██████████| 28.2MB / 28.2MB,  238kB/s",
+            "Reconstruction complete: 100%|██████████| 28.2MB / 28.2MB, 4.25MB/s",
+        ];
+        let mut p = 0;
+        let mut seen = Vec::new();
+        for line in hf_sequence {
+            if let Some(obs) = parse_overall_percent(line) {
+                p = advance_progress(p, obs);
+                seen.push(p);
+            }
+        }
+        // HF 最后一个文件完成前 Fetching 汇总条停在 90%，由进程退出码 0 置 100%
+        assert_eq!(seen, vec![0, 10, 30, 70, 90]);
+
+        let ms_sequence = [
+            "Downloading:   0%|          | 0/11 [00:00<?, ?file/s]",
+            "Downloading:   9%|▉         | 1/11 [00:01<00:13,  1.30s/file]",
+            "config.json:   0%|          | 0.00/662 [00:00<?, ?B/s]",
+            "Downloading:  27%|██▋       | 3/11 [00:01<00:03,  2.55file/s]",
+            "flax_model.msgpack:  32%|███▏      | 133k/412k [00:00<00:00, 1.05MB/s]",
+            "pytorch_model.bin:   0%|          | 0.00/2.51M [00:00<?, ?B/s]",
+            "Downloading:  45%|████▌     | 5/11 [00:01<00:01,  3.63file/s]",
+            "pytorch_model.bin:   5%|▌         | 129k/2.51M [00:00<00:02, 1.13MB/s]",
+            "merges.txt:  23%|██▎       | 106k/456k [00:00<00:01, 605kB/s]",
+            "tf_model.h5:   0%|          | 0.00/452k [00:00<?, ?B/s]",
+            "pytorch_model.bin:  15%|█▌        | 387k/2.51M [00:00<00:01, 1.91MB/s]",
+            "Downloading:  64%|██████▎   | 7/11 [00:02<00:00,  4.51file/s]",
+            "pytorch_model.bin: 100%|█████████▉| 2.51M/2.51M [00:00<00:00, 5.29MB/s]",
+            "Downloading:  82%|████████▏ | 9/11 [00:02<00:00,  5.03file/s]",
+            "Downloading:  100%|██████████| 11/11 [00:03<00:00,  3.41file/s]",
+        ];
+        let mut p = 0;
+        let mut seen = Vec::new();
+        for line in ms_sequence {
+            if let Some(obs) = parse_overall_percent(line) {
+                p = advance_progress(p, obs);
+                seen.push(p);
+            }
+        }
+        assert_eq!(seen, vec![0, 9, 27, 45, 64, 82, 99]);
     }
 
     #[test]

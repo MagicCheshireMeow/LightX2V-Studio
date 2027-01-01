@@ -113,6 +113,9 @@ struct Inner {
 struct ActiveDownload {
     pid: Option<u32>,
     stop_requested: bool,
+    /// 2.9.2 修正：本次进程是否已收到第一条「完整模型」汇总进度；
+    /// 首次汇总进度用于校正上次中断 / 旧版本保存的进度，之后整体进度只增不减。
+    saw_overall: bool,
 }
 
 struct LaunchSpec {
@@ -522,7 +525,7 @@ impl Runtime {
         // 2.6.0 模型下载进度：解析 tqdm 百分比，持久化到下载任务并通知前端。
         // 百分比没有前进的重复进度行直接丢弃，避免日志与界面被刷屏。
         if task_id.starts_with("dl-") {
-            if let Some(pct) = downloads::parse_percent(&line) {
+            if let Some(pct) = downloads::parse_overall_percent(&line) {
                 let (advanced, jobs_snap) = {
                     let mut inner = self.inner.lock().await;
                     if let Some(job) = inner.downloads.iter_mut().find(|j| j.task_id == task_id && j.status == downloads::STATUS_RUNNING) {
@@ -1118,7 +1121,7 @@ impl Runtime {
                 job.updated_at = now;
                 inner.dl_active.insert(
                     id.clone(),
-                    ActiveDownload { pid: None, stop_requested: false },
+                    ActiveDownload { pid: None, stop_requested: false, saw_overall: false },
                 );
                 to_launch.push(id);
             }
@@ -1371,49 +1374,73 @@ impl Runtime {
     }
 
     /// 2.10.0：单个下载任务的进度行处理（不写入推理日志缓冲，避免多条下载互相覆盖）。
+    /// 2.9.2 修正：进度条只采用「完整模型」汇总进度（HF `Fetching N files` / ModelScope `Downloading: n/N`）；
+    /// 单文件进度条、Reconstructing 重建条与并发多文件条只用于刷新 detail，不再让整体进度反复回落。
     async fn on_download_line(&self, id: &str, _stream: &str, line: String, log_file: &PathBuf) {
         let mut should_write_log = true;
-        // 2.10.0 修复：HF 单文件「Reconstruction complete: 100%」只是单个文件校验完成，
-        // 不能当作整体进度（否则会瞬间跳到 99% 再被下一个文件的 0% 拉回）。
+        // HF 单文件「Reconstruction complete: 100%」只是单个文件校验完成，写入日志，不参与进度。
         let per_file_complete = line.contains("Reconstruction complete");
-        if let Some(pct) = downloads::parse_percent(&line) {
-            if !per_file_complete {
-                should_write_log = false;
-                let new_detail: String = line.chars().take(160).collect();
-                let now = now_ms();
-                let mut snap_opt: Option<Vec<downloads::DownloadJob>> = None;
-                let mut pct_changed = false;
-                let mut detail_changed = false;
-                {
-                    let mut inner = self.inner.lock().await;
-                    if let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) {
-                        if job.status == downloads::STATUS_RUNNING {
-                            let new_pct = downloads::advance_progress(job.progress, pct);
-                            // 百分比未变时也以 ≤2Hz 刷新 detail（如 HF Reconstructing 阶段字节数持续增长但百分比暂为 0%）。
-                            let allow_detail = new_detail != job.detail
-                                && (new_pct != job.progress || now.saturating_sub(job.updated_at) >= 500);
-                            if new_pct != job.progress || allow_detail {
-                                pct_changed = new_pct != job.progress;
-                                detail_changed = new_detail != job.detail;
-                                job.progress = new_pct;
-                                job.detail = new_detail;
-                                job.updated_at = now;
-                                if pct_changed {
-                                    self.persist_downloads(&inner.downloads);
+        let has_percent = downloads::parse_percent(&line).is_some();
+        let overall_pct = downloads::parse_overall_percent(&line);
+        if has_percent && !per_file_complete {
+            should_write_log = false;
+            let new_detail: String = line.chars().take(160).collect();
+            let now = now_ms();
+            let mut snap_opt: Option<Vec<downloads::DownloadJob>> = None;
+            let mut pct_changed = false;
+            let mut detail_changed = false;
+            {
+                let mut inner = self.inner.lock().await;
+                let Inner { downloads, dl_active, .. } = &mut *inner;
+                if let Some(job) = downloads.iter_mut().find(|j| j.id == id) {
+                    if job.status == downloads::STATUS_RUNNING {
+                        let new_pct = match overall_pct {
+                            Some(observed) => {
+                                let first_overall = dl_active
+                                    .get_mut(id)
+                                    .map(|act| {
+                                        if act.saw_overall {
+                                            false
+                                        } else {
+                                            act.saw_overall = true;
+                                            true
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                                if first_overall {
+                                    // 本次进程第一条整体汇总进度：校正旧任务 / 旧版本保存的残留进度
+                                    observed.min(99)
+                                } else {
+                                    downloads::advance_progress(job.progress, observed)
                                 }
-                                if pct_changed || detail_changed {
-                                    snap_opt = Some(inner.downloads.clone());
-                                }
+                            }
+                            // 单文件 / 重建 / 字节条不能改写整体进度
+                            None => job.progress,
+                        };
+                        // 整体百分比未变时也以 ≤2Hz 刷新 detail（例如当前文件字节数持续增长）。
+                        let allow_detail = new_detail != job.detail
+                            && (new_pct != job.progress || now.saturating_sub(job.updated_at) >= 500);
+                        if new_pct != job.progress || allow_detail {
+                            pct_changed = new_pct != job.progress;
+                            detail_changed = new_detail != job.detail;
+                            job.progress = new_pct;
+                            job.detail = new_detail;
+                            job.updated_at = now;
+                            if pct_changed {
+                                self.persist_downloads(downloads);
                             }
                             if pct_changed || detail_changed {
-                                should_write_log = true;
+                                snap_opt = Some(downloads.clone());
                             }
+                        }
+                        if pct_changed || detail_changed {
+                            should_write_log = true;
                         }
                     }
                 }
-                if let Some(snap) = snap_opt {
-                    self.emit_downloads(&snap);
-                }
+            }
+            if let Some(snap) = snap_opt {
+                self.emit_downloads(&snap);
             }
         }
         if should_write_log {
