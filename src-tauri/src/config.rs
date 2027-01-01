@@ -94,6 +94,9 @@ pub struct UiConfig {
     /// 2.2 极简模式档位：beginner（新手，只留出片必需项）| pro（专业，展开全部参数）
     #[serde(default = "default_min_level")]
     pub min_level: String,
+    /// 2.10.0 模型下载并发上限（1..=6，默认 3；超出的下载任务排队等待）
+    #[serde(default = "default_dl_concurrency")]
+    pub dl_concurrency: u32,
 }
 
 fn default_lang() -> String {
@@ -102,6 +105,10 @@ fn default_lang() -> String {
 
 fn default_min_level() -> String {
     "beginner".to_string()
+}
+
+fn default_dl_concurrency() -> u32 {
+    crate::downloads::DEFAULT_CONCURRENCY as u32
 }
 
 impl Default for UiConfig {
@@ -115,6 +122,7 @@ impl Default for UiConfig {
             lang: default_lang(),
             rail_collapsed: false,
             min_level: default_min_level(),
+            dl_concurrency: default_dl_concurrency(),
         }
     }
 }
@@ -453,6 +461,11 @@ fn normalize(cfg: &mut Config) {
     }
     if !matches!(ui.asset_tab.as_str(), "works" | "refs" | "prompts" | "models") {
         ui.asset_tab = "works".to_string();
+    }
+    if ui.dl_concurrency == 0 {
+        ui.dl_concurrency = default_dl_concurrency();
+    } else if ui.dl_concurrency as usize > crate::downloads::MAX_CONCURRENCY {
+        ui.dl_concurrency = crate::downloads::MAX_CONCURRENCY as u32;
     }
     // 2.1 语言代码只允许字母数字开头 + [A-Za-z0-9_-]；非法 / 空值回落简体中文
     if !crate::locale::valid_code(ui.lang.trim()) {

@@ -370,6 +370,7 @@
   // 2.6.0：模型下载任务（download-tasks.json 持久化）+ 模型目录可用空间
   let DL_JOBS = [];
   let DL_BUSY = false;
+  let DL_CONCURRENCY = 3;
   let DISK_FREE = null;
   let DISK_FREE_DIR = "";
   let saveTimer = null;
@@ -472,7 +473,9 @@
     if (!Array.isArray(CONFIG.library.prompts)) CONFIG.library.prompts = [];
     if (!Array.isArray(CONFIG.library.favorites)) CONFIG.library.favorites = [];
     if (!Array.isArray(CONFIG.library.extraWorkDirs)) CONFIG.library.extraWorkDirs = [];
+    CONFIG.ui.dlConcurrency = Math.max(1, Math.min(6, Math.round(Number(CONFIG.ui.dlConcurrency) || 3)));
     DL_SOURCE = CONFIG.ui.dlSource;
+    DL_CONCURRENCY = CONFIG.ui.dlConcurrency;
     ASSET_TAB = CONFIG.ui.assetTab || "works";
   }
 
@@ -633,6 +636,13 @@
     const st = $("statusText");
     if (busy) {
       st.textContent = "队列中有任务正在运行…";
+      st.className = "status run";
+      syncMinStatus();
+      return;
+    }
+    const dlSummary = downloadSummaryText();
+    if (dlSummary) {
+      st.textContent = dlSummary;
       st.className = "status run";
       syncMinStatus();
       return;
@@ -1851,9 +1861,9 @@
     }
     const inc = item.include ? ` --include "${item.include}"` : "";
     if (DL_SOURCE === "hf-mirror") {
-      return `set HF_ENDPOINT=https://hf-mirror.com && "${py}" -m huggingface_hub.cli.hf download ${repo}${inc} --local-dir "${target}"`;
+      return `set HF_ENDPOINT=https://hf-mirror.com && "${py}" -m huggingface_hub.cli.hf download --format human ${repo}${inc} --local-dir "${target}"`;
     }
-    return `"${py}" -m huggingface_hub.cli.hf download ${repo}${inc} --local-dir "${target}"`;
+    return `"${py}" -m huggingface_hub.cli.hf download --format human ${repo}${inc} --local-dir "${target}"`;
   }
 
   function fmtGb(v) {
@@ -1879,8 +1889,105 @@
       const list = await invoke("downloadJobs");
       DL_JOBS = Array.isArray(list) ? list : [];
     } catch (e) { /* 旧内核无此命令时忽略 */ }
+    renderDownloadQueue();
     if (currentPage === "models") renderCatalog();
-    if (RUN && RUN.active && RUN.kind === "download") tickElapsed();
+  }
+
+  const DL_STATUS_LABEL = {
+    queued: "排队中",
+    running: "下载中",
+    paused: "已暂停 · 可续传",
+    interrupted: "上次中断 · 待续传",
+    failed: "下载失败",
+    completed: "已下载完成"
+  };
+
+  function dlJobPct(job) {
+    return Math.max(0, Math.min(100, Math.round(Number(job && job.progress) || 0)));
+  }
+
+  function syncDlConcurrencyUI() {
+    const v = Math.max(1, Math.min(6, Math.round(Number(CONFIG && CONFIG.ui && CONFIG.ui.dlConcurrency) || 3)));
+    DL_CONCURRENCY = v;
+    const sel = $("dlConcurrencySel");
+    if (sel) sel.value = String(v);
+  }
+
+  function downloadSummaryText() {
+    const jobs = Array.isArray(DL_JOBS) ? DL_JOBS : [];
+    const running = jobs.filter((j) => j && j.status === "running");
+    const queued = jobs.filter((j) => j && j.status === "queued");
+    if (!running.length && !queued.length) return "";
+    const parts = [];
+    if (running.length) {
+      const items = running.slice(0, 3).map((j) => `${j.title || j.repo || "模型"} ${dlJobPct(j)}%`).join("、");
+      parts.push(`正在下载 ${running.length} 个模型：${items}${running.length > 3 ? " …" : ""}`);
+    }
+    if (queued.length) parts.push(`${queued.length} 个排队中`);
+    return parts.join(" · ");
+  }
+
+  // 2.10.0：下载任务队列（模型库页 + 运行日志页共用），显示所有下载任务的实时进度、排队与操作。
+  function renderDownloadQueue() {
+    const boxes = [$("modelsDownloads"), $("logsDownloads")].filter(Boolean);
+    const jobs = Array.isArray(DL_JOBS) ? DL_JOBS.slice() : [];
+    const order = { running: 0, queued: 1, interrupted: 2, paused: 3, failed: 4, completed: 5 };
+    jobs.sort((a, b) => {
+      const oa = Object.prototype.hasOwnProperty.call(order, a.status) ? order[a.status] : 9;
+      const ob = Object.prototype.hasOwnProperty.call(order, b.status) ? order[b.status] : 9;
+      if (oa !== ob) return oa - ob;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+    const active = jobs.filter((j) => j.status === "running");
+    const queued = jobs.filter((j) => j.status === "queued");
+    const completed = jobs.filter((j) => j.status === "completed").slice(0, 3);
+    const shown = jobs.filter((j) => j.status !== "completed").concat(completed);
+    const summary = (active.length || queued.length)
+      ? `运行中 ${active.length} · 排队 ${queued.length} · 并行上限 ${DL_CONCURRENCY}`
+      : `暂无进行中的下载（并行上限 ${DL_CONCURRENCY}）`;
+    for (const id of ["dlQueueSummary", "logsDlSummary"]) {
+      const el = $(id);
+      if (el) el.textContent = summary;
+    }
+    for (const box of boxes) {
+      const isLogs = box.id === "logsDownloads";
+      if (!shown.length) {
+        box.innerHTML = `<div class="dl-queue-empty">${isLogs ? "暂无模型下载任务。可在「模型库」开始下载多个模型，下载队列会显示在这里。" : "暂无模型下载任务。在下方推荐模型点击「开始下载」；可同时下载多个模型，超出的任务自动排队。"}</div>`;
+        continue;
+      }
+      box.innerHTML = shown.map((j) => {
+        const pct = dlJobPct(j);
+        const st = j.status || "";
+        const stLabel = DL_STATUS_LABEL[st] || st;
+        const detail = (j.error || j.detail || "").trim();
+        const barCls = st === "failed" ? "err" : st === "completed" ? "ok" : (st === "paused" || st === "interrupted") ? "paused" : st === "queued" ? "queued" : "";
+        const canPause = st === "running" || st === "queued";
+        const canResume = st === "paused" || st === "interrupted" || st === "failed";
+        const canRemove = !canPause;
+        const btns = [];
+        if (canPause) {
+          btns.push(`<button type="button" class="mini" data-dl-act="pause" data-id="${esc(j.id)}" title="${st === "queued" ? "取消排队（保留任务，可随时继续）" : "暂停下载（已下载部分保留，可继续续传）"}">${st === "queued" ? "取消排队" : "暂停"}</button>`);
+        }
+        if (canResume) {
+          btns.push(`<button type="button" class="mini" data-dl-act="resume" data-id="${esc(j.id)}">${st === "failed" ? "重试" : "继续下载"}</button>`);
+        }
+        if (canRemove) {
+          btns.push(`<button type="button" class="mini" data-dl-act="remove" data-id="${esc(j.id)}" title="从下载列表移除（不删除已下载文件）">移除</button>`);
+        }
+        return `<div class="dl-job ${esc(st)}" data-job-id="${esc(j.id)}" data-status="${esc(st)}">
+          <div class="dl-job-head">
+            <span class="dl-job-title" title="${esc(j.title || j.repo || "")}">${esc(j.title || j.repo || "模型下载")}</span>
+            <span class="dl-job-src">${esc(DL_SOURCE_LABEL[j.source] || j.source || "")}</span>
+            <span class="cat-dl-status ${esc(st)}">${esc(stLabel)}${st === "queued" ? " · 等待空闲" : ""}</span>
+            <span class="dl-job-pct">${pct}%</span>
+            <span class="dl-job-actions">${btns.join("")}</span>
+          </div>
+          <div class="cat-dl-bar ${barCls}"><i style="width:${pct}%"></i></div>
+          <div class="dl-job-meta"><span class="dl-job-repo" title="${esc(j.repo || "")}">${esc(j.repo || "")}</span><span class="dl-job-detail" title="${esc(detail)}">${esc(detail || (st === "queued" ? "等待并发槽位…" : ""))}</span></div>
+        </div>`;
+      }).join("");
+    }
+    if (!RUN.active) updateActionState();
   }
 
   function renderDiskInfo() {
@@ -1909,6 +2016,8 @@
   function renderModelsPage() {
     const dir = CONFIG.env.modelsDir || "";
     $("modelsDirLabel").textContent = dir || "未设置模型根目录";
+    syncDlConcurrencyUI();
+    renderDownloadQueue();
     renderDiskInfo();
     const list = $("modelsList");
     const cards = (MODEL_DIRS || []).map((m) => `
@@ -1984,7 +2093,7 @@
       let pauseBtn = "";
       if (job) {
         const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
-        const stLabels = { running: "下载中", paused: "已暂停 · 可续传", interrupted: "上次中断 · 启动后自动续传", failed: "下载失败 · 可重试", completed: "已下载完成" };
+        const stLabels = { queued: "排队中", running: "下载中", paused: "已暂停 · 可续传", interrupted: "上次中断 · 启动后自动续传", failed: "下载失败 · 可重试", completed: "已下载完成" };
         const stLabel = stLabels[job.status] || job.status;
         const detail = (job.error || job.detail || "").trim();
         const barCls = job.status === "failed" ? "err" : job.status === "completed" ? "ok" : job.status === "paused" || job.status === "interrupted" ? "paused" : "";
@@ -1996,7 +2105,11 @@
             </div>
             <div class="cat-dl-bar ${barCls}"><i style="width:${pct}%"></i></div>
           </div>`;
-        if (job.status === "running") {
+        if (job.status === "queued") {
+          dlBtnLabel = "排队中…";
+          dlBtnDisabled = "disabled";
+          pauseBtn = `<button type="button" class="mini" data-cat="pause" data-idx="${idx}" data-id="${esc(job.id)}" title="取消排队（保留任务，可随时继续）">取消排队</button>`;
+        } else if (job.status === "running") {
           dlBtnLabel = "下载中…";
           dlBtnDisabled = "disabled";
           pauseBtn = `<button type="button" class="mini" data-cat="pause" data-idx="${idx}" data-id="${esc(job.id)}" title="暂停下载（已下载部分保留，可继续续传）">暂停</button>`;
@@ -2046,10 +2159,6 @@
       switchPage("settings");
       return;
     }
-    if (RUN.active || (QUEUE && QUEUE.current)) {
-      toast("当前有任务正在运行，请等待结束或先停止", true);
-      return;
-    }
     const saved = await saveConfigNow();
     if (!saved) { toast("保存设置失败，无法开始下载", true); return; }
     const job = modelDownloadJob(item);
@@ -2075,13 +2184,15 @@
     try {
       await invoke("startDownload", { repo, source: DL_SOURCE, targetDir: target, include, title: item.name });
       await refreshDownloadJobs();
-      if (job && job.status !== "completed") {
+      const fresh = modelDownloadJob(item);
+      if (fresh && fresh.status === "queued") {
+        toast(`已加入下载队列：${item.name}（并行上限 ${DL_CONCURRENCY}，有空位后自动开始）`);
+      } else if (job && job.status && job.status !== "completed") {
         const pct = Math.max(0, Math.min(99, Number(job.progress) || 0));
         toast(`已继续下载 ${item.name}（从 ${pct}% 断点续传，${DL_SOURCE_LABEL[DL_SOURCE] || DL_SOURCE}）`);
       } else {
         toast(`已开始下载 ${item.name}（${DL_SOURCE_LABEL[DL_SOURCE] || DL_SOURCE}；支持暂停与断点续传）`);
       }
-      switchPage("logs");
     } catch (e) {
       toast("下载启动失败：" + String(e), true);
       await refreshDownloadJobs();
@@ -2093,10 +2204,34 @@
   async function pauseModelDownload(jobId) {
     try {
       await invoke("pauseDownload", { id: jobId });
-      toast("已暂停下载，已下载部分保留；可随时点击「继续下载」");
+      toast("已暂停 / 取消排队，已下载部分保留；可随时继续下载");
       await refreshDownloadJobs();
     } catch (e) {
       toast("暂停失败：" + String(e), true);
+      await refreshDownloadJobs();
+    }
+  }
+
+  async function resumeModelDownload(jobId) {
+    try {
+      await invoke("resumeDownload", { id: jobId });
+      await refreshDownloadJobs();
+      const job = DL_JOBS.find((j) => j && j.id === jobId);
+      if (job && job.status === "queued") toast(`已加入下载队列，等待空闲槽位自动开始：${job.title || job.repo}`);
+      else toast("已继续下载");
+    } catch (e) {
+      toast("继续下载失败：" + String(e), true);
+      await refreshDownloadJobs();
+    }
+  }
+
+  async function removeModelDownload(jobId) {
+    try {
+      await invoke("removeDownload", { id: jobId });
+      toast("已从下载列表移除（不会删除已下载的文件）");
+      await refreshDownloadJobs();
+    } catch (e) {
+      toast("移除失败：" + String(e), true);
       await refreshDownloadJobs();
     }
   }
@@ -3065,11 +3200,14 @@
       if (RUN.lines.length || (QUEUE && QUEUE.current)) repopulateBoxFromRun($("queueRunLog"), 400);
       else resetBox($("queueRunLog"), "");
     } else if (page === "models") {
+      syncDlConcurrencyUI();
+      renderDownloadQueue();
       rescanModels();
       markDlSource();
     } else if (page === "skills") {
       refreshSkills();
     } else if (page === "logs") {
+      renderDownloadQueue();
       refreshLogsPage();
     } else if (page === "settings") {
       syncSettingsInputs();
@@ -5454,6 +5592,37 @@
       markDlSource();
       renderCatalog();
     });
+    if ($("dlConcurrencySel")) {
+      $("dlConcurrencySel").addEventListener("change", async () => {
+        const v = Math.max(1, Math.min(6, Math.round(Number($("dlConcurrencySel").value) || 3)));
+        if (!CONFIG.ui) CONFIG.ui = {};
+        CONFIG.ui.dlConcurrency = v;
+        DL_CONCURRENCY = v;
+        try {
+          CONFIG = await invoke("saveConfig", { cfg: CONFIG });
+          DL_CONCURRENCY = Math.max(1, Math.min(6, Math.round(Number(CONFIG.ui && CONFIG.ui.dlConcurrency) || v)));
+          toast(`已设置同时下载 ${DL_CONCURRENCY} 个模型，排队任务会自动开始`);
+        } catch (e) {
+          toast("保存并发设置失败：" + String(e), true);
+        }
+        syncDlConcurrencyUI();
+        renderDownloadQueue();
+        renderCatalog();
+      });
+    }
+    for (const boxId of ["modelsDownloads", "logsDownloads"]) {
+      const box = $(boxId);
+      if (!box) continue;
+      box.addEventListener("click", async (ev) => {
+        const btn = ev.target.closest("button[data-dl-act]");
+        if (!btn || btn.disabled) return;
+        const act = btn.dataset.dlAct;
+        const jobId = btn.dataset.id;
+        if (act === "pause") await pauseModelDownload(jobId);
+        else if (act === "resume") await resumeModelDownload(jobId);
+        else if (act === "remove") await removeModelDownload(jobId);
+      });
+    }
     $("modelCatalog").addEventListener("click", async (ev) => {
       const btn = ev.target.closest("button[data-cat]");
       if (!btn || btn.disabled) return;
@@ -6088,11 +6257,29 @@
       renderQueue();
       updateActionState();
     });
-    // 2.6.0：下载任务进度 / 状态（后端持久化到 download-tasks.json）
+    // 2.6.0：下载任务进度 / 状态（后端持久化到 download-tasks.json）；2.10.0：多任务并行 + 排队
     await listen("download-jobs", (ev) => {
+      const prev = Array.isArray(DL_JOBS) ? DL_JOBS : [];
+      const prevStatus = {};
+      for (const j of prev) { if (j && j.id) prevStatus[j.id] = j.status; }
       DL_JOBS = (ev.payload && Array.isArray(ev.payload.jobs)) ? ev.payload.jobs : [];
+      let needRescan = false;
+      for (const j of DL_JOBS) {
+        if (!j || !j.id) continue;
+        const before = prevStatus[j.id];
+        if (before && before !== j.status) {
+          if (j.status === "completed") {
+            needRescan = true;
+            LAST_RESULT = { text: `✔ 模型下载完成：${j.title || j.repo || "模型"}`, cls: "ok" };
+            toast(`模型下载完成：${j.title || j.repo || "模型"}`);
+          } else if (j.status === "failed" && before === "running") {
+            toast(`下载失败：${j.title || j.repo || "模型"} — ${j.error || "请查看运行日志"}`, true);
+          }
+        }
+      }
+      renderDownloadQueue();
       if (currentPage === "models") renderCatalog();
-      if (RUN.active && RUN.kind === "download") tickElapsed();
+      if (needRescan) rescanModels();
     });
     // 关闭确认统一入口：系统 CloseRequested（Alt+F4 / 任务栏关闭）与托盘「退出」都会触发
     await listen("app-close-requested", () => openCloseConfirm());
@@ -6118,6 +6305,7 @@
       return;
     }
     ensureConfigShape();
+    syncDlConcurrencyUI();
     applyStaticInfo();
     setUpdateStatus(UPDATE_DEFAULT_STATUS);
     syncUpdateButtons();

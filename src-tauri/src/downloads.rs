@@ -5,11 +5,26 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "download-tasks.json";
 
+pub const STATUS_QUEUED: &str = "queued";
 pub const STATUS_RUNNING: &str = "running";
 pub const STATUS_PAUSED: &str = "paused";
 pub const STATUS_INTERRUPTED: &str = "interrupted";
 pub const STATUS_COMPLETED: &str = "completed";
 pub const STATUS_FAILED: &str = "failed";
+
+/// 2.10.0：同时下载的默认任务数（超出的任务进入队列，等待空闲槽位自动开始）。
+pub const DEFAULT_CONCURRENCY: usize = 3;
+/// 同时下载任务数上限（设置中可配置 1..=6）。
+pub const MAX_CONCURRENCY: usize = 6;
+
+/// 将并发上限钳制到 1..=6；0 或非法值回落到默认值。
+pub fn clamp_concurrency(value: usize) -> usize {
+    if value == 0 {
+        DEFAULT_CONCURRENCY
+    } else {
+        value.min(MAX_CONCURRENCY)
+    }
+}
 
 /// 持久化的模型下载任务（2.6.0）：支持暂停、继续、退出后下次启动自动续传。
 /// 进度只保存任务元数据（不保存二进制），断点依赖 HuggingFace / ModelScope CLI 自身的未完成文件缓存。
@@ -26,7 +41,7 @@ pub struct DownloadJob {
     pub source: String,
     pub target_dir: String,
     pub include: Vec<String>,
-    /// running | paused | interrupted | completed | failed
+    /// queued | running | paused | interrupted | completed | failed
     pub status: String,
     /// 0..100（完成时才到 100；运行中最高 99）
     pub progress: u32,
@@ -63,7 +78,7 @@ pub fn save(path: &Path, jobs: &[DownloadJob]) -> Result<(), String> {
 }
 
 /// 启动恢复：上次进程退出时仍处于 running 的任务改为 interrupted（保留进度），
-/// 等待前端 / 自动续传调度器重新拉起；用户主动暂停（paused）的任务保持不变。
+/// 等待调度器按并发上限自动续传；用户主动暂停（paused）与排队（queued）的任务保持不变。
 pub fn restore_interrupted(path: &Path) -> Vec<DownloadJob> {
     let mut jobs = load(path);
     let mut changed = false;
@@ -116,15 +131,33 @@ pub fn parse_percent(line: &str) -> Option<u32> {
     None
 }
 
-/// 运行中进度只增不减，且最高显示 99%（真正退出码 0 才置 100%），
-/// 避免多文件下载时单个文件的 100% / 新文件的 0% 造成进度来回跳。
-pub fn advance_progress(current: u32, observed: u32) -> u32 {
-    let observed = observed.min(99);
-    if observed > current {
-        observed
-    } else {
-        current.min(99)
+/// 运行中进度取最近一次观测值（0..=99；真正退出码 0 才置 100%）。
+/// 2.10.0：HF / ModelScope 多文件下载时，每个文件或「Fetching」汇总条会重新从 0% 开始，
+/// 因此允许进度回落到新观测值，避免早期小文件 100% 把整体进度永久卡在 99%。
+pub fn advance_progress(_current: u32, observed: u32) -> u32 {
+    observed.min(99)
+}
+
+/// 2.10.0：下载调度选择器（纯函数，便于单测）。
+/// 返回下一个可以启动的任务下标：优先队列中 `queued`，其次上次中断的 `interrupted`；
+/// 按 `updated_at` 升序（先来先下载），`exclude` 为当前已占用槽位 / 正在启动的任务 id。
+pub fn next_startable_index(jobs: &[DownloadJob], exclude: &[String]) -> Option<usize> {
+    let mut best: Option<(i64, i64, usize)> = None;
+    for (idx, job) in jobs.iter().enumerate() {
+        if exclude.iter().any(|id| id == &job.id) {
+            continue;
+        }
+        let priority = match job.status.as_str() {
+            STATUS_QUEUED => 0,
+            STATUS_INTERRUPTED => 1,
+            _ => continue,
+        };
+        let key = (priority, job.updated_at, idx);
+        if best.map(|b| (key.0, key.1, key.2) < b).unwrap_or(true) {
+            best = Some(key);
+        }
     }
+    best.map(|b| b.2)
 }
 
 /// 任务进入终态时的字段更新。`run_state` 为 Runtime 的终态：success | failed | cancelled。
@@ -195,11 +228,42 @@ mod tests {
     }
 
     #[test]
-    fn progress_is_monotonic_and_capped_before_completion() {
+    fn progress_tracks_latest_value_and_caps_before_completion() {
         assert_eq!(advance_progress(0, 33), 33);
-        assert_eq!(advance_progress(33, 10), 33);
+        assert_eq!(advance_progress(33, 10), 10, "multi-file CLI bars restart from 0%");
         assert_eq!(advance_progress(60, 100), 99);
         assert_eq!(advance_progress(99, 100), 99);
+        assert_eq!(advance_progress(99, 5), 5);
+    }
+
+    #[test]
+    fn scheduler_picks_queued_first_then_interrupted_fifo() {
+        let mut q1 = sample("dl-q1", STATUS_QUEUED);
+        q1.updated_at = 20;
+        let mut q2 = sample("dl-q2", STATUS_QUEUED);
+        q2.updated_at = 10;
+        let mut i1 = sample("dl-i1", STATUS_INTERRUPTED);
+        i1.updated_at = 1;
+        let run = sample("dl-run", STATUS_RUNNING);
+        let paused = sample("dl-paused", STATUS_PAUSED);
+        let jobs = vec![q1, run, i1, paused, q2];
+        let exclude: Vec<String> = vec![];
+        // queued 中 updated_at 最小的是 dl-q2（索引 4），优先于 interrupted
+        assert_eq!(next_startable_index(&jobs, &exclude), Some(4));
+        let exclude = vec!["dl-q2".to_string()];
+        assert_eq!(next_startable_index(&jobs, &exclude), Some(0));
+        let exclude = vec!["dl-q2".to_string(), "dl-q1".to_string()];
+        assert_eq!(next_startable_index(&jobs, &exclude), Some(2));
+        let exclude = vec!["dl-q2".to_string(), "dl-q1".to_string(), "dl-i1".to_string()];
+        assert_eq!(next_startable_index(&jobs, &exclude), None);
+    }
+
+    #[test]
+    fn concurrency_is_clamped() {
+        assert_eq!(clamp_concurrency(0), DEFAULT_CONCURRENCY);
+        assert_eq!(clamp_concurrency(1), 1);
+        assert_eq!(clamp_concurrency(6), 6);
+        assert_eq!(clamp_concurrency(99), MAX_CONCURRENCY);
     }
 
     #[test]

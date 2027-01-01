@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -102,6 +104,14 @@ struct Inner {
     next_seq: u64,
     /// 2.6.0：模型下载任务（持久化到 download-tasks.json）
     downloads: Vec<DownloadJob>,
+    /// 2.10.0：正在启动 / 运行中的下载任务（不落盘；值为进程与停止标记）
+    dl_active: HashMap<String, ActiveDownload>,
+}
+
+/// 2.10.0：单个下载任务的运行时状态（每个任务独立进程、独立日志，可并行多个）。
+struct ActiveDownload {
+    pid: Option<u32>,
+    stop_requested: bool,
 }
 
 struct LaunchSpec {
@@ -125,6 +135,9 @@ pub struct Runtime {
     resume_ctx: std::sync::Mutex<(String, String)>,
     /// 供退出时同步结束子进程使用的当前 PID 副本。
     current_pid: std::sync::Mutex<Option<u32>>,
+    /// 2.10.0：模型下载并发上限与全部下载进程 PID（退出时统一结束）
+    dl_limit: AtomicUsize,
+    download_pids: std::sync::Mutex<Vec<u32>>,
     inner: tokio::sync::Mutex<Inner>,
 }
 
@@ -142,12 +155,15 @@ impl Runtime {
             downloads_path,
             resume_ctx: std::sync::Mutex::new((String::new(), String::new())),
             current_pid: std::sync::Mutex::new(None),
+            dl_limit: AtomicUsize::new(downloads::DEFAULT_CONCURRENCY),
+            download_pids: std::sync::Mutex::new(Vec::new()),
             inner: tokio::sync::Mutex::new(Inner {
                 tasks,
                 current: None,
                 log_tail: Vec::new(),
                 next_seq: 1,
                 downloads: download_jobs,
+                dl_active: HashMap::new(),
             }),
         })
     }
@@ -180,7 +196,17 @@ impl Runtime {
         inner.downloads.clone()
     }
 
-    /// 应用退出时调用：结束仍在运行的子进程树。
+    /// 2.10.0：同步模型下载并发上限（用于配置修改后立即生效，并自动拉起排队任务）。
+    pub fn set_download_concurrency(&self, n: u32) {
+        self.dl_limit
+            .store(downloads::clamp_concurrency(n as usize), Ordering::SeqCst);
+    }
+
+    pub fn download_concurrency(&self) -> usize {
+        self.dl_limit.load(Ordering::SeqCst).max(1)
+    }
+
+    /// 应用退出时调用：结束仍在运行的子进程树（推理 / 准备 + 全部模型下载）。
     pub fn kill_current_blocking(&self) {
         let pid = self
             .current_pid
@@ -188,6 +214,16 @@ impl Runtime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         if let Some(pid) = pid {
+            process::kill_tree(pid);
+        }
+        let pids: Vec<u32> = {
+            let mut guard = self
+                .download_pids
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.drain(..).collect()
+        };
+        for pid in pids {
             process::kill_tree(pid);
         }
     }
@@ -244,6 +280,8 @@ impl Runtime {
             self.emit_queue(&inner);
         }
         Runtime::schedule_next(self.clone()).await;
+        // 2.10.0：下载队列独立调度（上次中断的下载按并发上限自动续传）
+        self.schedule_downloads().await;
     }
 
     /// 空闲时取出队首 queued 任务并启动。由入队 / 结束 / 启动恢复调用。
@@ -283,50 +321,6 @@ impl Runtime {
         };
         if let Some((task_id, req)) = next {
             self.start_generation(task_id, req).await;
-            return;
-        }
-        // 无排队任务：检查是否有「上次退出时中断」的下载任务，自动断点续传
-        let auto_resume: Option<(String, Vec<DownloadJob>)> = {
-            let mut inner = self.inner.lock().await;
-            if inner.current.is_some() {
-                return;
-            }
-            let idx = inner.downloads.iter().position(|j| j.status == downloads::STATUS_INTERRUPTED);
-            match idx {
-                Some(i) => {
-                    let now = now_ms();
-                    inner.downloads[i].status = downloads::STATUS_RUNNING.to_string();
-                    inner.downloads[i].task_id = inner.downloads[i].id.clone();
-                    inner.downloads[i].error.clear();
-                    inner.downloads[i].detail = "正在自动续传上次中断的下载…".to_string();
-                    inner.downloads[i].updated_at = now;
-                    self.persist_downloads(&inner.downloads);
-                    Some((inner.downloads[i].id.clone(), inner.downloads.clone()))
-                }
-                None => None,
-            }
-        };
-        if let Some((id, jobs)) = auto_resume {
-            self.emit_downloads(&jobs);
-            let (python, lx_dir) = self.resume_ctx();
-            log::app_log(&format!("downloads: 自动续传 {}（python={}）", id, python));
-            if let Err(err) = self.clone().launch_download_job(&id, &python, &lx_dir).await {
-                let snap = {
-                    let mut inner = self.inner.lock().await;
-                    if let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) {
-                        job.status = downloads::STATUS_FAILED.to_string();
-                        job.error = err.clone();
-                        job.detail = err.clone();
-                        job.updated_at = now_ms();
-                    }
-                    self.persist_downloads(&inner.downloads);
-                    inner.downloads.clone()
-                };
-                self.emit_downloads(&snap);
-                log::app_log(&format!("downloads: 自动续传失败 {}: {}", id, err));
-                // 该任务已标记 failed，继续尝试队列里其它 interrupted 下载
-                self.spawn_schedule_next();
-            }
         }
     }
 
@@ -965,14 +959,17 @@ impl Runtime {
         }
     }
 
-    async fn mark_download_failed(&self, id: &str, err: &str) {
+    async fn mark_download_failed_now(&self, id: &str, err: &str) {
         let snap = {
             let mut inner = self.inner.lock().await;
+            inner.dl_active.remove(id);
             if let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) {
-                job.status = downloads::STATUS_FAILED.to_string();
-                job.error = err.to_string();
-                job.detail = err.to_string();
-                job.updated_at = now_ms();
+                if job.status != downloads::STATUS_PAUSED {
+                    job.status = downloads::STATUS_FAILED.to_string();
+                    job.error = err.to_string();
+                    job.detail = err.to_string();
+                    job.updated_at = now_ms();
+                }
             }
             self.persist_downloads(&inner.downloads);
             inner.downloads.clone()
@@ -980,7 +977,8 @@ impl Runtime {
         self.emit_downloads(&snap);
     }
 
-    /// 暂停模型下载：保留任务与未完成文件，可随时「继续下载」从断点续传。
+    /// 暂停模型下载：排队中的任务直接取消排队；运行中的任务结束进程树并释放并发槽位。
+    /// 已下载部分保留，可随时「继续下载」从断点续传。
     pub async fn pause_download(&self, id: &str) -> Result<(), String> {
         let (kill_pid, snap) = {
             let mut inner = self.inner.lock().await;
@@ -990,28 +988,28 @@ impl Runtime {
             match job.status.as_str() {
                 downloads::STATUS_PAUSED => return Ok(()),
                 downloads::STATUS_COMPLETED => return Err("该下载任务已完成，无需暂停".to_string()),
-                downloads::STATUS_RUNNING | downloads::STATUS_INTERRUPTED | downloads::STATUS_FAILED => {}
+                downloads::STATUS_QUEUED
+                | downloads::STATUS_RUNNING
+                | downloads::STATUS_INTERRUPTED
+                | downloads::STATUS_FAILED => {}
                 _ => return Err("该下载任务当前无法暂停".to_string()),
             }
+            let was_queued = job.status == downloads::STATUS_QUEUED;
             job.status = downloads::STATUS_PAUSED.to_string();
             job.error.clear();
-            job.detail = "已暂停，已下载部分保留，可继续下载".to_string();
-            job.updated_at = now_ms();
-            let pid = if inner
-                .current
-                .as_ref()
-                .map(|c| c.kind == "download" && c.task_id == id)
-                .unwrap_or(false)
-            {
-                if let Some(cur) = inner.current.as_mut() {
-                    cur.stop_requested = true;
-                }
-                inner.current.as_ref().and_then(|c| c.pid)
+            job.detail = if was_queued {
+                "已取消排队，可随时继续下载".to_string()
             } else {
-                None
+                "已暂停，已下载部分保留，可继续下载".to_string()
             };
+            job.updated_at = now_ms();
+            let mut kill_pid = None;
+            if let Some(act) = inner.dl_active.get_mut(id) {
+                act.stop_requested = true;
+                kill_pid = act.pid;
+            }
             self.persist_downloads(&inner.downloads);
-            (pid, inner.downloads.clone())
+            (kill_pid, inner.downloads.clone())
         };
         self.emit_downloads(&snap);
         if let Some(pid) = kill_pid {
@@ -1022,6 +1020,7 @@ impl Runtime {
     }
 
     /// 继续 / 重试一个已暂停、中断或失败的下载任务（从断点续传）。
+    /// 2.10.0：有空闲并发槽位时立即开始，否则进入队列，由调度器自动拉起。
     pub async fn resume_download(
         self: &Arc<Self>,
         id: &str,
@@ -1032,77 +1031,199 @@ impl Runtime {
         if py.is_empty() {
             return Err("未找到 Python 解释器：请先在「环境与设置」中配置 LightX2V 环境".to_string());
         }
+        self.set_resume_ctx(py.to_string(), lx_dir.to_string());
         let snap = {
             let mut inner = self.inner.lock().await;
-            if let Some(cur) = &inner.current {
-                return Err(format!("当前有任务正在运行（{}），请等待结束或先暂停后再继续下载", cur.name));
-            }
             let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) else {
                 return Err("下载任务不存在".to_string());
             };
             match job.status.as_str() {
                 downloads::STATUS_RUNNING => return Err("该模型正在下载中".to_string()),
-                downloads::STATUS_COMPLETED => return Err("该下载已完成；如需重新下载请点击「重新下载」".to_string()),
+                downloads::STATUS_QUEUED => return Err("该模型已在下载队列中".to_string()),
+                downloads::STATUS_COMPLETED => {
+                    return Err("该下载已完成；如需重新下载请点击「重新下载」".to_string())
+                }
                 downloads::STATUS_PAUSED | downloads::STATUS_INTERRUPTED | downloads::STATUS_FAILED => {}
                 _ => return Err("该下载任务当前无法继续".to_string()),
             }
-            job.status = downloads::STATUS_RUNNING.to_string();
+            job.status = downloads::STATUS_QUEUED.to_string();
             job.task_id = job.id.clone();
             job.error.clear();
-            job.detail = "正在从断点继续下载…".to_string();
+            job.detail = if job.progress > 0 {
+                "已加入下载队列，等待从断点续传…".to_string()
+            } else {
+                "已加入下载队列，等待开始…".to_string()
+            };
             job.updated_at = now_ms();
             self.persist_downloads(&inner.downloads);
             inner.downloads.clone()
         };
         self.emit_downloads(&snap);
-        log::app_log(&format!("downloads: resume id={}", id));
-        let res = self.clone().launch_download_job(id, py, lx_dir).await;
-        if let Err(err) = &res {
-            self.mark_download_failed(id, err).await;
-        }
-        res
+        log::app_log(&format!("downloads: enqueue resume id={}", id));
+        self.schedule_downloads().await;
+        Ok(())
     }
 
-    async fn launch_download_job(
-        self: &Arc<Self>,
-        id: &str,
-        python_exe: &str,
-        lx_dir: &str,
-    ) -> Result<(), String> {
-        let py = python_exe.trim();
+    /// 移除一条下载记录（运行中 / 排队中的任务需先暂停或取消排队）。
+    pub async fn remove_download(&self, id: &str) -> Result<(), String> {
+        let snap = {
+            let mut inner = self.inner.lock().await;
+            let Some(idx) = inner.downloads.iter().position(|j| j.id == id) else {
+                return Err("下载任务不存在".to_string());
+            };
+            let st = inner.downloads[idx].status.clone();
+            if st == downloads::STATUS_RUNNING || st == downloads::STATUS_QUEUED {
+                return Err("该下载任务正在运行或排队中，请先暂停 / 取消排队后再移除".to_string());
+            }
+            inner.downloads.remove(idx);
+            self.persist_downloads(&inner.downloads);
+            inner.downloads.clone()
+        };
+        self.emit_downloads(&snap);
+        log::app_log(&format!("downloads: removed id={}", id));
+        Ok(())
+    }
+
+    /// 2.10.0：下载调度器。按并发上限从队列（queued，其次 interrupted）启动任务；
+    /// 每个任务独立子进程、独立日志，暂停 / 结束只影响对应任务并立即补位下一个。
+    pub async fn schedule_downloads(self: &Arc<Self>) {
+        let mut to_launch: Vec<String> = Vec::new();
+        let mut snap_opt: Option<Vec<DownloadJob>> = None;
+        {
+            let mut inner = self.inner.lock().await;
+            let limit = self.download_concurrency();
+            loop {
+                if inner.dl_active.len() >= limit {
+                    break;
+                }
+                let exclude: Vec<String> = inner.dl_active.keys().cloned().collect();
+                let Some(idx) = downloads::next_startable_index(&inner.downloads, &exclude) else {
+                    break;
+                };
+                let id = inner.downloads[idx].id.clone();
+                let was_interrupted = inner.downloads[idx].status == downloads::STATUS_INTERRUPTED;
+                let now = now_ms();
+                let job = &mut inner.downloads[idx];
+                job.status = downloads::STATUS_RUNNING.to_string();
+                job.task_id = job.id.clone();
+                job.error.clear();
+                job.detail = if was_interrupted {
+                    "正在自动续传上次中断的下载…".to_string()
+                } else if job.progress > 0 {
+                    "正在从断点继续下载…".to_string()
+                } else {
+                    "正在启动下载…".to_string()
+                };
+                job.updated_at = now;
+                inner.dl_active.insert(
+                    id.clone(),
+                    ActiveDownload { pid: None, stop_requested: false },
+                );
+                to_launch.push(id);
+            }
+            if !to_launch.is_empty() {
+                self.persist_downloads(&inner.downloads);
+                snap_opt = Some(inner.downloads.clone());
+            }
+        }
+        if let Some(snap) = snap_opt {
+            self.emit_downloads(&snap);
+        }
+        for id in to_launch {
+            let rt = self.clone();
+            let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+                Box::pin(async move {
+                    rt.run_scheduled_download(&id).await;
+                });
+            tauri::async_runtime::spawn(fut);
+        }
+    }
+
+    fn spawn_schedule_downloads(self: &Arc<Self>) {
+        let rt = self.clone();
+        let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(async move {
+                rt.schedule_downloads().await;
+            });
+        tauri::async_runtime::spawn(fut);
+    }
+
+    async fn run_scheduled_download(self: Arc<Self>, id: &str) {
+        let (python, lx_dir) = self.resume_ctx();
+        let py = python.trim().to_string();
         if py.is_empty() {
-            return Err("未找到 Python 解释器：请先在「环境与设置」中配置 LightX2V 环境".to_string());
+            self.mark_download_failed_now(id, "未找到 Python 解释器：请先在「环境与设置」中配置 LightX2V 环境")
+                .await;
+            self.spawn_schedule_downloads();
+            return;
         }
         let job = {
             let inner = self.inner.lock().await;
-            inner
-                .downloads
-                .iter()
-                .find(|j| j.id == id)
-                .cloned()
-                .ok_or_else(|| "下载任务不存在".to_string())?
+            inner.downloads.iter().find(|j| j.id == id).cloned()
+        };
+        let Some(job) = job else {
+            self.inner.lock().await.dl_active.remove(id);
+            self.spawn_schedule_downloads();
+            return;
         };
         if job.repo.trim().is_empty() {
-            return Err("仓库名不能为空".to_string());
+            self.mark_download_failed_now(id, "仓库名不能为空").await;
+            self.spawn_schedule_downloads();
+            return;
         }
         if job.target_dir.trim().is_empty() {
-            return Err("目标目录不能为空：请先在「环境与设置」中填写模型根目录".to_string());
+            self.mark_download_failed_now(id, "目标目录不能为空：请先在「环境与设置」中填写模型根目录")
+                .await;
+            self.spawn_schedule_downloads();
+            return;
         }
         let source_norm = job.source.trim().to_lowercase();
         let hf_cli = if source_norm == "modelscope" {
             ""
         } else {
-            resolve_hf_cli_module(py).await
+            resolve_hf_cli_module(&py).await
         };
-        let (args, display_name) = build_download_command(&job.repo, &source_norm, &job.target_dir, &job.include, hf_cli);
+        // 解析 CLI 模块（子进程探测）期间用户可能已点暂停 / 取消排队
+        let stopped_before_launch = {
+            let inner = self.inner.lock().await;
+            let stopped = inner.dl_active.get(id).map(|a| a.stop_requested).unwrap_or(false);
+            let job_status = inner
+                .downloads
+                .iter()
+                .find(|j| j.id == id)
+                .map(|j| j.status.clone())
+                .unwrap_or_default();
+            stopped || job_status == downloads::STATUS_PAUSED || !inner.dl_active.contains_key(id)
+        };
+        if stopped_before_launch {
+            let snap = {
+                let mut inner = self.inner.lock().await;
+                inner.dl_active.remove(id);
+                if let Some(j) = inner.downloads.iter_mut().find(|j| j.id == id) {
+                    if j.status == downloads::STATUS_RUNNING {
+                        j.status = downloads::STATUS_PAUSED.to_string();
+                        j.detail = "已暂停，已下载部分保留，可继续下载".to_string();
+                        j.updated_at = now_ms();
+                    }
+                }
+                self.persist_downloads(&inner.downloads);
+                inner.downloads.clone()
+            };
+            self.emit_downloads(&snap);
+            self.spawn_schedule_downloads();
+            return;
+        }
+        let (args, _display_name) = build_download_command(&job.repo, &source_norm, &job.target_dir, &job.include, hf_cli);
         let _ = fs::create_dir_all(&job.target_dir);
-
-        let task_id = job.id.clone();
-        let log_file = constants::logs_dir().join(format!("run-{}.log", safe_id(&task_id)));
+        let log_file = constants::logs_dir().join(format!("run-{}.log", safe_id(id)));
         let mut envs: Vec<EnvVar> = Vec::new();
         envs.push(EnvVar { key: "PYTHONUNBUFFERED".into(), value: "1".into() });
         envs.push(EnvVar { key: "PYTHONIOENCODING".into(), value: "utf-8".into() });
         envs.push(EnvVar { key: "PYTHONUTF8".into(), value: "1".into() });
+        if source_norm != "modelscope" {
+            // 强制 tqdm 在非 TTY 管道下也输出进度；配合新版 HF CLI `--format human`。
+            envs.push(EnvVar { key: "TQDM_POSITION".into(), value: "-1".into() });
+        }
         if source_norm == "hf-mirror" {
             envs.push(EnvVar { key: "HF_ENDPOINT".into(), value: "https://hf-mirror.com".into() });
             envs.push(EnvVar { key: "HF_HUB_DISABLE_TELEMETRY".into(), value: "1".into() });
@@ -1112,7 +1233,7 @@ impl Runtime {
         }
         let display = format!(
             "{} {}",
-            quote_win_arg(py),
+            quote_win_arg(&py),
             args.iter().map(|a| quote_win_arg(a)).collect::<Vec<_>>().join(" ")
         );
         let phase = if job.progress > 0 { "模型下载（断点续传）" } else { "模型下载" };
@@ -1121,42 +1242,213 @@ impl Runtime {
         } else {
             format!("\n[LightX2V Studio] 仅下载: {}", job.include.join(", "))
         };
-        log::append_run_line(
-            &log_file,
-            &format!(
-                "[LightX2V Studio] {} | {} | {} | {}（{}）\n[LightX2V Studio] 仓库: {} | 目标: {}{}\n[LightX2V Studio] 命令: {}",
-                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-                phase,
-                job.title,
-                job.repo,
-                source_norm,
-                job.repo,
-                job.target_dir,
-                include_note,
-                display
-            ),
+        let header = format!(
+            "[LightX2V Studio] {} | {} | {} | {}（{}）\n[LightX2V Studio] 仓库: {} | 目标: {}{}\n[LightX2V Studio] 命令: {}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            phase,
+            job.title,
+            job.repo,
+            source_norm,
+            job.repo,
+            job.target_dir,
+            include_note,
+            display
         );
-        let cwd = if std::path::Path::new(lx_dir.trim()).is_dir() {
-            lx_dir.trim().to_string()
-        } else {
-            String::new()
+        if let Some(parent) = log_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&log_file, format!("{}\n", header));
+
+        let mut cmd = Command::new(&py);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if std::path::Path::new(lx_dir.trim()).is_dir() {
+            cmd.current_dir(lx_dir.trim());
+        }
+        for ev in &envs {
+            cmd.env(&ev.key, &ev.value);
+        }
+        hide_console(&mut cmd);
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.mark_download_failed_now(id, &format!("启动下载进程失败：{}: {}", py, e)).await;
+                self.spawn_schedule_downloads();
+                return;
+            }
         };
-        let spec = LaunchSpec {
-            task_id,
-            kind: "download".to_string(),
-            name: if job.title.trim().is_empty() { display_name } else { format!("{} · {}", job.title, display_name) },
-            program: py.to_string(),
-            args,
-            cwd,
-            envs,
-            display,
-            output_path: job.target_dir.clone(),
+        let pid = child.id();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stop_now = {
+            let mut inner = self.inner.lock().await;
+            if let Some(act) = inner.dl_active.get_mut(id) {
+                act.pid = pid;
+                act.stop_requested
+            } else {
+                true
+            }
         };
-        self.clone().launch(spec).await
+        if let Some(p) = pid {
+            self.download_pids
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(p);
+        }
+        if stop_now {
+            if let Some(p) = pid {
+                process::kill_tree(p);
+            }
+        }
+        log::app_log(&format!(
+            "run:start kind=download id={} pid={:?} cmd={}",
+            id, pid, display
+        ));
+        let rt_out = self.clone();
+        let tid_out = id.to_string();
+        let log_out = log_file.clone();
+        let out_task = tauri::async_runtime::spawn(async move {
+            if let Some(out) = stdout {
+                pump_download_reader(out, "stdout", tid_out, rt_out, log_out).await;
+            }
+        });
+        let rt_err = self.clone();
+        let tid_err = id.to_string();
+        let log_err = log_file.clone();
+        let err_task = tauri::async_runtime::spawn(async move {
+            if let Some(err) = stderr {
+                pump_download_reader(err, "stderr", tid_err, rt_err, log_err).await;
+            }
+        });
+        let wait_res = child.wait().await;
+        let _ = out_task.await;
+        let _ = err_task.await;
+        self.finish_download(id, wait_res, &log_file).await;
+        self.spawn_schedule_downloads();
     }
 
-    /// 启动模型下载（调用外部 huggingface_hub / modelscope CLI，与推理进程互斥）。
-    /// 2.6.0：任务持久化到 download-tasks.json；同一仓库 / 源 / 目录 / include 的未完成任务会自动复用并断点续传。
+    /// 2.10.0：单个下载任务的进度行处理（不写入推理日志缓冲，避免多条下载互相覆盖）。
+    async fn on_download_line(&self, id: &str, _stream: &str, line: String, log_file: &PathBuf) {
+        let mut should_write_log = true;
+        // 2.10.0 修复：HF 单文件「Reconstruction complete: 100%」只是单个文件校验完成，
+        // 不能当作整体进度（否则会瞬间跳到 99% 再被下一个文件的 0% 拉回）。
+        let per_file_complete = line.contains("Reconstruction complete");
+        if let Some(pct) = downloads::parse_percent(&line) {
+            if !per_file_complete {
+                should_write_log = false;
+                let new_detail: String = line.chars().take(160).collect();
+                let now = now_ms();
+                let mut snap_opt: Option<Vec<downloads::DownloadJob>> = None;
+                let mut pct_changed = false;
+                let mut detail_changed = false;
+                {
+                    let mut inner = self.inner.lock().await;
+                    if let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) {
+                        if job.status == downloads::STATUS_RUNNING {
+                            let new_pct = downloads::advance_progress(job.progress, pct);
+                            // 百分比未变时也以 ≤2Hz 刷新 detail（如 HF Reconstructing 阶段字节数持续增长但百分比暂为 0%）。
+                            let allow_detail = new_detail != job.detail
+                                && (new_pct != job.progress || now.saturating_sub(job.updated_at) >= 500);
+                            if new_pct != job.progress || allow_detail {
+                                pct_changed = new_pct != job.progress;
+                                detail_changed = new_detail != job.detail;
+                                job.progress = new_pct;
+                                job.detail = new_detail;
+                                job.updated_at = now;
+                                if pct_changed {
+                                    self.persist_downloads(&inner.downloads);
+                                }
+                                if pct_changed || detail_changed {
+                                    snap_opt = Some(inner.downloads.clone());
+                                }
+                            }
+                            if pct_changed || detail_changed {
+                                should_write_log = true;
+                            }
+                        }
+                    }
+                }
+                if let Some(snap) = snap_opt {
+                    self.emit_downloads(&snap);
+                }
+            }
+        }
+        if should_write_log {
+            log::append_run_line(log_file, &line);
+        }
+    }
+
+    async fn finish_download(
+        self: &Arc<Self>,
+        id: &str,
+        wait_res: Result<std::process::ExitStatus, std::io::Error>,
+        log_file: &PathBuf,
+    ) {
+        let ended_at = now_ms();
+        let (exit_code, raw_error) = match &wait_res {
+            Ok(status) => (status.code(), String::new()),
+            Err(err) => (None, format!("等待下载进程结束失败：{}", err)),
+        };
+        let log_text = fs::read_to_string(log_file).unwrap_or_default();
+        let missing = missing_module_from_lines(log_text.lines());
+        let removed_pid: Option<u32>;
+        let (run_state, final_error, snap) = {
+            let mut inner = self.inner.lock().await;
+            let active = inner.dl_active.remove(id);
+            removed_pid = active.as_ref().and_then(|a| a.pid);
+            let stop_requested = active.map(|a| a.stop_requested).unwrap_or(false);
+            let paused_by_user = inner
+                .downloads
+                .iter()
+                .find(|j| j.id == id)
+                .map(|j| j.status == downloads::STATUS_PAUSED)
+                .unwrap_or(false);
+            let (run_state, err_msg) = if stop_requested || paused_by_user {
+                ("cancelled".to_string(), String::new())
+            } else if exit_code == Some(0) && raw_error.is_empty() {
+                ("success".to_string(), String::new())
+            } else {
+                let mut msg = raw_error.clone();
+                if msg.is_empty() {
+                    msg = format!(
+                        "下载进程退出码 {}（详见运行日志）",
+                        exit_code
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "未知".to_string())
+                    );
+                }
+                if let Some(module) = &missing {
+                    msg = format!(
+                        "缺少模型下载依赖 {}：请在「环境与设置」点击安装 / 补齐引擎依赖后重试（详见运行日志）",
+                        module
+                    );
+                }
+                ("failed".to_string(), msg)
+            };
+            if let Some(job) = inner.downloads.iter_mut().find(|j| j.id == id) {
+                downloads::apply_terminal(job, &run_state, &err_msg, ended_at);
+            }
+            self.persist_downloads(&inner.downloads);
+            (run_state, err_msg, inner.downloads.clone())
+        };
+        if let Some(pid) = removed_pid {
+            self.download_pids
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retain(|p| *p != pid);
+        }
+        self.emit_downloads(&snap);
+        log::app_log(&format!(
+            "run:finish kind=download id={} exit={:?} state={} {}",
+            id, exit_code, run_state, final_error
+        ));
+    }
+
+    /// 启动模型下载（加入下载队列；有空闲槽位立即开始，否则排队）。
+    /// 2.10.0：多个模型下载可并行（默认 3 个，可在模型库「同时下载」调整），与推理 / 准备互不阻塞；
+    /// 同一仓库 / 源 / 目录 / include 的未完成任务（暂停 / 中断 / 失败 / 已完成）会复用并断点续传。
     pub async fn start_download(
         self: &Arc<Self>,
         python_exe: &str,
@@ -1179,6 +1471,7 @@ impl Runtime {
         if py.is_empty() {
             return Err("未找到 Python 解释器：请先在「环境与设置」中配置 LightX2V 环境".to_string());
         }
+        self.set_resume_ctx(py.to_string(), lx_dir.to_string());
         let source_norm = source.trim().to_lowercase();
         let includes: Vec<String> = include
             .iter()
@@ -1190,30 +1483,36 @@ impl Runtime {
         let snap: Vec<DownloadJob>;
         {
             let mut inner = self.inner.lock().await;
-            if let Some(cur) = &inner.current {
-                return Err(format!("当前有任务正在运行（{}），请稍后再开始下载", cur.name));
-            }
             let existing = inner.downloads.iter().position(|j| {
                 j.kind == "model"
                     && j.repo == repo
                     && j.source.trim().to_lowercase() == source_norm
                     && j.target_dir == target_dir
-                    && j.include.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>() == includes
+                    && j.include
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        == includes
             });
             let now = now_ms();
             if let Some(idx) = existing {
-                if inner.downloads[idx].status == downloads::STATUS_RUNNING {
-                    return Err("该模型正在下载中（可在模型库点击暂停）".to_string());
+                let st = inner.downloads[idx].status.clone();
+                if st == downloads::STATUS_RUNNING {
+                    return Err("该模型正在下载中（可在下载任务中查看进度或暂停）".to_string());
+                }
+                if st == downloads::STATUS_QUEUED {
+                    return Err("该模型已在下载队列中".to_string());
                 }
                 let job = &mut inner.downloads[idx];
                 job.task_id = job.id.clone();
-                job.status = downloads::STATUS_RUNNING.to_string();
+                job.status = downloads::STATUS_QUEUED.to_string();
                 job.error.clear();
                 if job.progress >= 100 {
                     job.progress = 0;
-                    job.detail = "准备重新下载…".to_string();
+                    job.detail = "已加入下载队列，等待开始下载…".to_string();
                 } else {
-                    job.detail = "正在从断点继续下载…".to_string();
+                    job.detail = "已加入下载队列，等待从断点续传…".to_string();
                 }
                 if !title_clean.is_empty() {
                     job.title = title_clean.clone();
@@ -1231,9 +1530,9 @@ impl Runtime {
                     source: source_norm.clone(),
                     target_dir: target_dir.to_string(),
                     include: includes.clone(),
-                    status: downloads::STATUS_RUNNING.to_string(),
+                    status: downloads::STATUS_QUEUED.to_string(),
                     progress: 0,
-                    detail: "正在连接下载源…".to_string(),
+                    detail: "已加入下载队列，等待开始下载…".to_string(),
                     error: String::new(),
                     task_id: id.clone(),
                     created_at: now,
@@ -1255,15 +1554,13 @@ impl Runtime {
         }
         self.emit_downloads(&snap);
         log::app_log(&format!(
-            "downloads: start id={} repo={} source={} target={} python={}",
+            "downloads: enqueue id={} repo={} source={} target={} python={}",
             job_id, repo, source_norm, target_dir, py
         ));
-        let res = self.clone().launch_download_job(&job_id, py, lx_dir).await;
-        if let Err(err) = &res {
-            self.mark_download_failed(&job_id, err).await;
-        }
-        res
+        self.schedule_downloads().await;
+        Ok(())
     }
+
 /// 启动 Singularity V3 一键准备（转换原生格式 + 生成 AdaLN 缓存，与推理/下载互斥）。
     pub async fn start_prep(
         self: &Arc<Self>,
@@ -1440,6 +1737,54 @@ async fn pump_reader<R: AsyncRead + Unpin>(
     let _ = stream;
 }
 
+/// 2.10.0：下载任务专用的读取循环（与通用 pump_reader 相同地按 CR/LF 分帧、剥离 ANSI，
+/// 但路由到 on_download_line 以按任务独立更新进度）。
+async fn pump_download_reader<R: AsyncRead + Unpin>(
+    mut reader: R,
+    stream: &'static str,
+    task_id: String,
+    rt: Arc<Runtime>,
+    log_file: PathBuf,
+) {
+    let mut chunk = [0u8; 4096];
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                for &b in &chunk[..n] {
+                    if b == b'\n' || b == b'\r' {
+                        if !buf.is_empty() {
+                            let raw = String::from_utf8_lossy(&buf).to_string();
+                            buf.clear();
+                            let line = util::strip_ansi(&raw);
+                            if !line.trim().is_empty() {
+                                rt.on_download_line(&task_id, stream, line, &log_file).await;
+                            }
+                        }
+                    } else {
+                        buf.push(b);
+                    }
+                }
+                if buf.len() > 64 * 1024 {
+                    let raw = String::from_utf8_lossy(&buf).to_string();
+                    buf.clear();
+                    let line = util::strip_ansi(&raw);
+                    rt.on_download_line(&task_id, stream, line, &log_file).await;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if !buf.is_empty() {
+        let line = util::strip_ansi(&String::from_utf8_lossy(&buf));
+        if !line.trim().is_empty() {
+            rt.on_download_line(&task_id, stream, line, &log_file).await;
+        }
+    }
+    let _ = stream;
+}
+
 /// 从运行日志中提取 Python `ModuleNotFoundError: No module named 'x'` 的模块名。
 /// 下载任务失败时用于把裸退出码换成可操作的提示（2.9.2）。
 fn missing_module_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -1514,8 +1859,14 @@ pub(crate) fn build_download_command(
         "-m".into(),
         module.into(),
         "download".into(),
-        repo.to_string(),
     ];
+    // 2.10.0：新版 `hf download` 在非 TTY 管道下默认切到 agent 输出模式并禁用进度条；
+    // 显式 `--format human` + 环境变量 TQDM_POSITION=-1 让 tqdm 进度实时输出到 stderr。
+    if module == "huggingface_hub.cli.hf" {
+        args.push("--format".into());
+        args.push("human".into());
+    }
+    args.push(repo.to_string());
     for pat in &includes {
         args.push("--include".into());
         args.push(pat.clone());
@@ -1535,7 +1886,8 @@ mod tests {
         assert_eq!(args[0], "-m");
         assert_eq!(args[1], "huggingface_hub.cli.hf");
         assert!(name.contains("hf-mirror"));
-        assert!(args.windows(2).any(|w| w == ["download", "Wan-AI/Wan2.1-T2V-1.3B"]));
+        assert!(args.windows(2).any(|w| w == ["--format", "human"]), "new HF CLI forces human progress output");
+        assert!(args.windows(2).any(|w| w == ["--format", "human"]) && args.iter().any(|a| a == "Wan-AI/Wan2.1-T2V-1.3B"));
         assert!(!args.iter().any(|a| a == "--include"));
         assert_eq!(args[args.len() - 2], "--local-dir");
         assert_eq!(args[args.len() - 1], "D:\\models\\wan");
@@ -1572,6 +1924,7 @@ mod tests {
         assert_eq!(args_new[1], "huggingface_hub.cli.hf");
         let (args_old, _) = build_download_command("org/repo", "hf-mirror", "D:\\models\\x", &inc, "huggingface_hub.commands.huggingface_cli");
         assert_eq!(args_old[1], "huggingface_hub.commands.huggingface_cli");
+        assert!(!args_old.iter().any(|a| a == "--format"), "legacy HF 0.x CLI has no --format flag");
         let (args_empty, _) = build_download_command("org/repo", "huggingface", "D:\\models\\x", &inc, "");
         assert_eq!(args_empty[1], "huggingface_hub.cli.hf");
         let (args_ms, _) = build_download_command("org/repo", "modelscope", "D:\\models\\x", &inc, "ignored");

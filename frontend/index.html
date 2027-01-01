@@ -1046,6 +1046,23 @@
 
         <div id="singularityBanner"></div>
 
+        <section class="card full" id="modelsDownloadsCard">
+          <div class="row card-head dl-card-head">
+            <h2>下载任务</h2>
+            <span class="hint dl-head-summary" id="dlQueueSummary">—</span>
+            <label class="hint dl-conc-label" for="dlConcurrencySel">同时下载：</label>
+            <select id="dlConcurrencySel" aria-label="同时下载任务数" title="同时下载的模型数量（超出的任务自动排队）">
+              <option value="1">1 个</option>
+              <option value="2">2 个</option>
+              <option value="3" selected>3 个</option>
+              <option value="4">4 个</option>
+              <option value="5">5 个</option>
+              <option value="6">6 个</option>
+            </select>
+          </div>
+          <div id="modelsDownloads" class="dl-queue"></div>
+        </section>
+
         <section class="card full" id="modelsLocalCard">
           <div class="row card-head">
             <h2>本地模型</h2>
@@ -1117,6 +1134,13 @@
             <span class="hint" id="logsRunInfo"></span>
           </div>
           <pre class="log" id="logsRun" data-i18n-skip>暂无运行中的任务</pre>
+        </section>
+        <section class="card full" id="logsDownloadsCard">
+          <div class="row card-head">
+            <h2>下载队列</h2>
+            <span class="hint" id="logsDlSummary"></span>
+          </div>
+          <div id="logsDownloads" class="dl-queue"></div>
         </section>
         <section class="card full" id="logsAppCard">
           <div class="row card-head">

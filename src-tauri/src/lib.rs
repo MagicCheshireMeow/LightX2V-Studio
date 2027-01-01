@@ -93,6 +93,12 @@ fn save_config(cfg: Config, state: State<AppState>) -> Result<Config, String> {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = saved.clone();
     }
+    // 2.10.0：下载并发上限修改后立即生效，并拉起等待中的排队任务
+    state.runtime.set_download_concurrency(saved.ui.dl_concurrency);
+    let rt = state.runtime.clone();
+    tauri::async_runtime::spawn(async move {
+        rt.schedule_downloads().await;
+    });
     log::app_log("config: saved");
     Ok(saved)
 }
@@ -440,6 +446,11 @@ async fn resume_download(id: String, state: State<'_, AppState>) -> Result<(), S
         .await
 }
 
+#[tauri::command(rename = "removeDownload")]
+async fn remove_download(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.runtime.remove_download(&id).await
+}
+
 #[tauri::command(rename = "diskFree")]
 fn disk_free(path: Option<String>, state: State<'_, AppState>) -> u64 {
     let given = path.unwrap_or_default();
@@ -759,6 +770,7 @@ pub fn run() {
             let installer = Installer::new(handle.clone());
             let (boot_python, _) = engine::resolve_python(&cfg.env);
             runtime.set_resume_ctx(boot_python.to_string_lossy().to_string(), cfg.env.lightx2v_dir.clone());
+            runtime.set_download_concurrency(cfg.ui.dl_concurrency);
             let resume_install = installer.take_resume_opts();
             let boot_cfg = cfg.clone();
             app.manage(AppState {
@@ -848,6 +860,7 @@ pub fn run() {
             download_jobs,
             pause_download,
             resume_download,
+            remove_download,
             disk_free,
             singularity_status,
             start_singularity_prep,

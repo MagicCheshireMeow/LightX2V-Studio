@@ -20,7 +20,7 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 - **双界面模式**：极简模式面向少量、快速出片；工作台模式提供完整参数、任务队列、资产与引擎管理。
 - **丰富的生成任务**：支持 T2V、I2V、FLF2V、S2V、T2I、I2I 等基础任务，以及 MiniMax-H3 音视频、参考生成、视频超分等进阶任务。
-- **模型库**：内置 28 个推荐模型，标注下载体积与建议预留空间；支持 Hugging Face、hf-mirror、ModelScope 多个下载源，下载任务支持暂停、继续和退出后恢复。
+- **模型库**：内置 28 个推荐模型，标注下载体积与建议预留空间；支持 Hugging Face、hf-mirror、ModelScope 多个下载源。支持多任务并行下载（「同时下载」1–6 个可调，超出自动排队），模型库页与运行日志页均提供下载任务队列，实时显示每个任务的百分比进度与当前文件 / 字节详情，支持暂停、取消排队、继续续传、重试、移除及退出后自动续传；HuggingFace / hf-mirror 下载启用 `--format human` 进度输出。
 - **独立运行环境**：应用内完成引擎下载、虚拟环境创建、PyTorch 与 LightX2V 依赖安装；支持 NVIDIA CUDA、Intel XPU、ROCm、CPU 等后端配置。
 - **精简 exe + 按需精简 Python**：主程序不内嵌 Python 运行时（仅约 5.4 MB）；安装引擎且本机没有可用 Python 3.10–3.12 时，自动从 Releases 按需下载经过裁剪的 CPython 3.12.16 Windows x64 运行时（约 9.5 MB 压缩包），大小与 SHA-256 校验后解压到 `runtime\python`，支持 `curl -C -` 断点续传（GitHub 默认、CNB 备用、gh-proxy 兜底）。
 - **LoRA 与快捷配方**：支持多个 LoRA、强度与 alpha 配置，可将常用参数保存为快捷配方或提示词。
@@ -70,9 +70,9 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 | Release 资产 | 大小 | 说明 |
 | --- | --- | --- |
-| `LightX2V.Studio.exe` | 5,357,568 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
-| `en.json.br` | 32,500 B | English 语言包 |
-| `zh-TW.json.br` | 27,758 B | 繁體中文语言包 |
+| `LightX2V.Studio.exe` | 5,396,480 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
+| `en.json.br` | 33,633 B | English 语言包 |
+| `zh-TW.json.br` | 28,792 B | 繁體中文语言包 |
 | `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（安装引擎时按需下载，已核实裁剪清单） |
 | `python312-runtime.json` | 1,631 B | 运行时归档构建清单 |
 | `SHA256SUMS.txt` | — | 所有资产的 SHA-256 校验值 |

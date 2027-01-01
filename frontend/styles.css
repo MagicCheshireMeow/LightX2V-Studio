@@ -3123,3 +3123,48 @@ dialog.dialog-prompt-expand { width: min(880px, calc(100vw - 48px)); }
 .settings-engine-actions { flex: 0 1 auto; justify-content: flex-end; padding-bottom: 2px; }
 /* 极简模式打开完整设置页时，引擎安装操作栏必须可见（极简只隐藏创作台操作栏） */
 :root[data-shell="minimal"] #page-settings .actionbar { display: flex !important; }
+
+/* ============================================================
+   2.10.0 下载队列（多任务并行 / 排队 / 实时进度）
+   ============================================================ */
+.dl-queue { display: flex; flex-direction: column; gap: 10px; }
+.dl-queue-empty { color: var(--text-3); font-size: 12.5px; padding: 4px 0; line-height: 1.6; }
+.dl-job {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.dl-job.queued { border-style: dashed; }
+.dl-job-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.dl-job-title { font-weight: 650; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44%; }
+.dl-job-src { font-size: 11px; color: var(--text-3); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+.dl-job-pct { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 700; font-size: 12.5px; margin-left: auto; }
+.dl-job-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+.dl-job-meta { display: flex; gap: 10px; align-items: center; font-size: 11.5px; color: var(--text-3); min-width: 0; }
+.dl-job-repo { font-family: var(--font-mono); white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.dl-job-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-dl-status.queued { color: var(--text-2); }
+.cat-dl-bar.queued i { background: var(--text-3); }
+.dl-card-head { flex-wrap: nowrap; }
+.dl-card-head h2 { flex: 0 0 auto; white-space: nowrap; }
+.dl-head-summary { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.dl-conc-label { white-space: nowrap; flex: 0 0 auto; }
+#dlConcurrencySel {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 72px;
+  padding: 4px 26px 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background-color: transparent;
+  color: var(--text-1);
+  font-size: 12px;
+}
+@media (max-width: 1040px) {
+  .dl-card-head { flex-wrap: wrap; }
+  .dl-head-summary { text-align: left; flex-basis: 100%; order: 3; }
+}
