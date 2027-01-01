@@ -42,26 +42,31 @@ pub struct QueueTask {
 }
 
 pub fn load(path: &Path) -> Vec<QueueTask> {
-    match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str::<Vec<QueueTask>>(&text).unwrap_or_default(),
-        Err(_) => Vec::new(),
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<QueueTask>>(&text) {
+        Ok(tasks) => tasks,
+        Err(err) => {
+            // 2.9.2 追加修正：损坏队列文件先备份保留，再以空队列启动，不再静默清空。
+            let backup = crate::util::backup_corrupt_file(path);
+            crate::log::app_log(&format!(
+                "queue: 队列文件解析失败（{}），已备份到 {}",
+                err,
+                backup
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "（备份失败）".to_string())
+            ));
+            Vec::new()
+        }
     }
 }
 
 pub fn save(path: &Path, tasks: &[QueueTask]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let json = serde_json::to_string_pretty(tasks).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = fs::remove_file(&tmp);
-            fs::write(path, json.as_bytes()).map_err(|e| e.to_string())
-        }
-    }
+    // 原子写：写临时文件并落盘后直接覆盖，失败时不回退到直接覆盖旧文件。
+    crate::util::write_atomic(path, json.as_bytes())
 }
 
 /// 启动时恢复队列：上次退出时仍为 running 的任务标记为失败（保留重试入口），避免意外重跑长任务。
@@ -140,6 +145,26 @@ mod tests {
         assert_eq!(restored[1].status, STATUS_QUEUED);
         let reloaded = load(&path);
         assert_eq!(reloaded[0].status, STATUS_FAILED);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_queue_file_is_backed_up_and_preserved() {
+        let dir = std::env::temp_dir().join(format!("lx2v-queue-corrupt-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("q.json");
+        fs::write(&path, b"{broken-queue").unwrap();
+        let tasks = load(&path);
+        assert!(tasks.is_empty());
+        assert!(!path.exists());
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), b"{broken-queue");
         let _ = fs::remove_dir_all(&dir);
     }
 

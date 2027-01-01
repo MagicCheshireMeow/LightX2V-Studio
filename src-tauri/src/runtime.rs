@@ -113,9 +113,10 @@ struct Inner {
 struct ActiveDownload {
     pid: Option<u32>,
     stop_requested: bool,
-    /// 2.9.2 修正：本次进程是否已收到第一条「完整模型」汇总进度；
-    /// 首次汇总进度用于校正上次中断 / 旧版本保存的进度，之后整体进度只增不减。
-    saw_overall: bool,
+    /// 2.9.2 追加修正：HF 输出 `Fetching 1 files` 时为 true（无 API 总字节时用重建条百分比）
+    single_file: bool,
+    /// 2.9.2 追加修正：已观察到的单文件字节进度（文件名 -> 已下载字节），用于汇总为整模型字节进度
+    file_bytes: HashMap<String, u64>,
     /// 正在写入的目标目录键（用于调度器按目标目录互斥）
     target_key: String,
     /// 上次进度落盘时间（毫秒时间戳，节流到约 1 秒一次）
@@ -319,14 +320,18 @@ impl Runtime {
         tauri::async_runtime::spawn(fut);
     }
 
-    pub async fn restore_and_schedule(self: &Arc<Self>) {
+    /// 2.9.2：启动恢复；`schedule_downloads` 为 false 时只恢复 / 上报队列与下载任务而不自动启动下载
+    /// （用于启动时存在中断安装任务：先让安装补齐 / 更新 venv，完成后再调度下载，避免并发改环境）。
+    pub async fn restore_and_schedule(self: &Arc<Self>, schedule_downloads: bool) {
         {
             let inner = self.inner.lock().await;
             self.emit_queue(&inner);
         }
         Runtime::schedule_next(self.clone()).await;
-        // 2.9.2：下载队列独立调度（上次中断的下载按并发上限自动续传）
-        self.schedule_downloads().await;
+        if schedule_downloads {
+            // 2.9.2：下载队列独立调度（上次中断的下载按并发上限自动续传）
+            self.schedule_downloads().await;
+        }
     }
 
     /// 空闲时取出队首 queued 任务并启动。由入队 / 结束 / 启动恢复调用。
@@ -1176,7 +1181,8 @@ impl Runtime {
                     ActiveDownload {
                         pid: None,
                         stop_requested: false,
-                        saw_overall: false,
+                        single_file: false,
+                        file_bytes: HashMap::new(),
                         target_key,
                         last_persist_ms: 0,
                     },
@@ -1246,7 +1252,14 @@ impl Runtime {
             if cached != dl_source::SOURCE_AUTO && dl_source::is_valid_source(&cached) {
                 cached
             } else {
-                let resolved = dl_source::resolve_source(&job.repo, &job.ms_repo, &job.include).await;
+                // 2.9.2 追加修正：旧 venv 没装 modelscope 时自动探测不选 ModelScope，避免 ModuleNotFoundError。
+                let ms_ready = if dl_source::modelscope_eligible(&job.ms_repo, &job.include) {
+                    python_has_modelscope(&py).await
+                } else {
+                    false
+                };
+                let probe_ms_repo = if ms_ready { job.ms_repo.as_str() } else { "" };
+                let resolved = dl_source::resolve_source(&job.repo, probe_ms_repo, &job.include).await;
                 let src = resolved.source.clone();
                 resolved_now = Some(resolved);
                 src
@@ -1310,6 +1323,27 @@ impl Runtime {
         } else {
             job.repo.clone()
         };
+        // 2.9.2 追加修正：下载前获取完整模型总字节数（持久化），用于把单文件 / 重建字节进度换算为整模型百分比；
+        // 获取失败（0）时由 on_download_line 自动回退到文件计数汇总进度。
+        if job.total_bytes == 0 {
+            let total = dl_source::fetch_total_bytes(&source_norm, &effective_repo, &job.include).await;
+            if total > 0 {
+                let snap = {
+                    let mut inner = self.inner.lock().await;
+                    if let Some(j) = inner.downloads.iter_mut().find(|j| j.id == id) {
+                        j.total_bytes = total;
+                        j.updated_at = now_ms();
+                    }
+                    self.persist_downloads(&inner.downloads);
+                    inner.downloads.clone()
+                };
+                self.emit_downloads(&snap);
+                log::app_log(&format!(
+                    "downloads: total bytes id={} repo={} source={} total={}",
+                    id, effective_repo, source_norm, total
+                ));
+            }
+        }
         let (args, _display_name) = build_download_command(&effective_repo, &source_norm, &job.target_dir, &job.include, hf_cli);
         let _ = fs::create_dir_all(&job.target_dir);
         let log_file = constants::logs_dir().join(format!("run-{}.log", safe_id(id)));
@@ -1321,9 +1355,19 @@ impl Runtime {
             // 强制 tqdm 在非 TTY 管道下也输出进度；配合新版 HF CLI `--format human`。
             envs.push(EnvVar { key: "TQDM_POSITION".into(), value: "-1".into() });
         }
-        if source_norm == "hf-mirror" {
-            envs.push(EnvVar { key: "HF_ENDPOINT".into(), value: "https://hf-mirror.com".into() });
-            envs.push(EnvVar { key: "HF_HUB_DISABLE_TELEMETRY".into(), value: "1".into() });
+        let mut env_remove: Vec<&str> = Vec::new();
+        match source_norm.as_str() {
+            "hf-mirror" => {
+                envs.push(EnvVar { key: "HF_ENDPOINT".into(), value: "https://hf-mirror.com".into() });
+                envs.push(EnvVar { key: "HF_HUB_DISABLE_TELEMETRY".into(), value: "1".into() });
+            }
+            "huggingface" => {
+                // 2.9.2 追加修正：显式官方源必须覆盖用户环境继承的 HF_ENDPOINT（避免实际走到镜像）。
+                envs.push(EnvVar { key: "HF_ENDPOINT".into(), value: "https://huggingface.co".into() });
+            }
+            _ => {
+                env_remove.push("HF_ENDPOINT");
+            }
         }
         if !lx_dir.trim().is_empty() {
             envs.push(EnvVar { key: "PYTHONPATH".into(), value: lx_dir.trim().to_string() });
@@ -1371,6 +1415,9 @@ impl Runtime {
         }
         for ev in &envs {
             cmd.env(&ev.key, &ev.value);
+        }
+        for key in &env_remove {
+            cmd.env_remove(key);
         }
         hide_console(&mut cmd);
         let mut child = match cmd.spawn() {
@@ -1432,15 +1479,17 @@ impl Runtime {
     }
 
     /// 2.9.2：单个下载任务的进度行处理（不写入推理日志缓冲，避免多条下载互相覆盖）。
-    /// 2.9.2 修正：进度条只采用「完整模型」汇总进度（HF `Fetching N files` / ModelScope `Downloading: n/N`）；
-    /// 单文件进度条、Reconstructing 重建条与并发多文件条只用于刷新 detail，不再让整体进度反复回落。
+    /// 2.9.2 追加修正：整体进度改为「字节优先、文件计数回退」——
+    /// - 已知完整模型总字节时：HF 用 Reconstructing 累计字节 / 总字节；ModelScope 与旧版 HF 汇总单文件已下载字节 / 总字节；
+    /// - 总字节未知时：单文件（Fetching 1 files / 仅 include 单个文件）用重建条或单文件条自身百分比，
+    ///   多文件回退到完整模型文件计数汇总条（HF `Fetching N files` / ModelScope `Downloading: n/N`）；
+    /// - 任何来源都经 `advance_progress` 单调不回退（不再用首帧覆盖旧进度），运行中最高 99%，退出码 0 才置 100%。
     /// 2.9.2 优化：整体进度落盘节流到约 1 秒一次，并通过阻塞线程 + 序号写锁异步写入，不在读取循环里同步写盘。
     async fn on_download_line(&self, id: &str, _stream: &str, line: String, log_file: &PathBuf) {
         let mut should_write_log = true;
         // HF 单文件「Reconstruction complete: 100%」只是单个文件校验完成，写入日志，不参与进度。
         let per_file_complete = line.contains("Reconstruction complete");
         let has_percent = downloads::parse_percent(&line).is_some();
-        let overall_pct = downloads::parse_overall_percent(&line);
         if has_percent && !per_file_complete {
             should_write_log = false;
             let new_detail: String = line.chars().take(160).collect();
@@ -1454,27 +1503,58 @@ impl Runtime {
                 let Inner { downloads, dl_active, .. } = &mut *inner;
                 if let Some(job) = downloads.iter_mut().find(|j| j.id == id) {
                     if job.status == downloads::STATUS_RUNNING {
-                        let new_pct = match overall_pct {
-                            Some(observed) => {
-                                let first_overall = dl_active
-                                    .get_mut(id)
-                                    .map(|act| {
-                                        if act.saw_overall {
-                                            false
-                                        } else {
-                                            act.saw_overall = true;
-                                            true
-                                        }
-                                    })
-                                    .unwrap_or(false);
-                                if first_overall {
-                                    // 本次进程第一条整体汇总进度：校正旧任务 / 旧版本保存的残留进度
-                                    observed.min(99)
-                                } else {
-                                    downloads::advance_progress(job.progress, observed)
-                                }
+                        let resolved_src = {
+                            let r = job.resolved_source.trim();
+                            if dl_source::is_valid_source(r) && r.to_lowercase() != dl_source::SOURCE_AUTO {
+                                dl_source::normalize_source(r)
+                            } else {
+                                dl_source::normalize_source(&job.source)
                             }
-                            // 单文件 / 重建 / 字节条不能改写整体进度
+                        };
+                        let divisor = if resolved_src == dl_source::SOURCE_MODELSCOPE { 1024.0 } else { 1000.0 };
+                        let total_bytes = job.total_bytes;
+                        let overall_pct = downloads::parse_overall_percent(&line);
+                        let fetching_total = downloads::parse_fetching_files_total(&line);
+                        let reconstruct = downloads::parse_hf_reconstruct_bytes(&line);
+                        let file_prog = downloads::parse_file_progress(&line, divisor);
+                        if let Some(act) = dl_active.get_mut(id) {
+                            if fetching_total == Some(1) {
+                                act.single_file = true;
+                            }
+                            if let Some((name, done, _)) = &file_prog {
+                                act.file_bytes.insert(name.clone(), *done);
+                            }
+                        }
+                        let (single_file, tracked_sum, tracked_files) = dl_active
+                            .get(id)
+                            .map(|a| {
+                                let sum = a.file_bytes.values().copied().fold(0u64, |acc, v| acc.saturating_add(v));
+                                (a.single_file, Some(sum), a.file_bytes.len())
+                            })
+                            .unwrap_or((false, None, 0));
+                        let observed = if let Some((done, _)) = reconstruct {
+                            if total_bytes > 0 {
+                                downloads::byte_progress_percent(done, total_bytes)
+                            } else if single_file {
+                                downloads::parse_percent(&line)
+                            } else {
+                                None
+                            }
+                        } else if let Some((_, done, _)) = &file_prog {
+                            if total_bytes > 0 {
+                                downloads::byte_progress_percent(tracked_sum.unwrap_or(*done), total_bytes)
+                            } else if single_file || (job.include.len() == 1 && tracked_files == 1) {
+                                downloads::parse_percent(&line)
+                            } else {
+                                None
+                            }
+                        } else if let Some(obs) = overall_pct {
+                            if total_bytes == 0 { Some(obs) } else { None }
+                        } else {
+                            None
+                        };
+                        let new_pct = match observed {
+                            Some(obs) => downloads::advance_progress(job.progress, obs),
                             None => job.progress,
                         };
                         // 整体百分比未变时也以 ≤2Hz 刷新 detail（例如当前文件字节数持续增长）。
@@ -1537,8 +1617,9 @@ impl Runtime {
             Ok(status) => (status.code(), String::new()),
             Err(err) => (None, format!("等待下载进程结束失败：{}", err)),
         };
-        let log_text = fs::read_to_string(log_file).unwrap_or_default();
-        let missing = missing_module_from_lines(log_text.lines());
+        // 2.9.2 追加修正：只读日志末尾 64KB 检测缺依赖，避免在异步运行时线程同步读整份大日志。
+        let log_tail = crate::util::read_file_tail(log_file, 64 * 1024);
+        let missing = missing_module_from_lines(log_tail.lines());
         let removed_pid: Option<u32>;
         let (run_state, final_error, snap) = {
             let mut inner = self.inner.lock().await;
@@ -1629,21 +1710,30 @@ impl Runtime {
             .filter(|s| !s.is_empty())
             .collect();
         let title_clean = title.unwrap_or("").trim().to_string();
-        // 自动探测：只有全新 / 重下（无进度或已完成）才重新探测；暂停 / 中断 / 失败续传沿用已锁定源或
-        // 旧版具体源，避免在 HuggingFace 与 ModelScope 的缓存格式之间切换导致断点失效。
+        // 自动探测：已完成 / 重下才重新探测；暂停 / 中断 / 失败续传（包含 0% 失败任务）沿用已锁定源或
+        // 旧版具体源，避免在 HuggingFace 与 ModelScope 的缓存格式之间切换导致断点失效；
+        // 先检查是否已在下载 / 排队，避免无谓的探测与网络等待。
         let existing_snapshot = {
             let inner = self.inner.lock().await;
-            downloads::find_download_job_index(&inner.downloads, repo, &source_norm, target_dir, &includes).map(
+            downloads::find_download_job_index(&inner.downloads, repo, &ms_repo_clean, &source_norm, target_dir, &includes).map(
                 |idx| {
                     let j = &inner.downloads[idx];
                     (j.status.clone(), j.progress, downloads::concrete_job_source(j))
                 },
             )
         };
+        if let Some((st, _, _)) = &existing_snapshot {
+            if st == downloads::STATUS_RUNNING {
+                return Err("该模型正在下载中（可在下载任务中查看进度或暂停）".to_string());
+            }
+            if st == downloads::STATUS_QUEUED {
+                return Err("该模型已在下载队列中".to_string());
+            }
+        }
         let mut auto_resolved: Option<dl_source::ResolvedSource> = None;
         let chosen_source = if source_norm == dl_source::SOURCE_AUTO {
             let reuse = existing_snapshot.as_ref().and_then(|(st, progress, cached)| {
-                let resumable = *st != downloads::STATUS_COMPLETED && *progress > 0 && *progress < 100;
+                let resumable = *st != downloads::STATUS_COMPLETED && *progress < 100;
                 if resumable {
                     cached.clone()
                 } else {
@@ -1653,7 +1743,18 @@ impl Runtime {
             match reuse {
                 Some(cached) => cached,
                 None => {
-                    let resolved = dl_source::resolve_source(repo, &ms_repo_clean, &includes).await;
+                    // 2.9.2 追加修正：ModelScope 参与自动探测前先确认当前 Python 已安装 modelscope，
+                    // 旧 venv 缺依赖时跳过 ModelScope，避免选中后以 ModuleNotFoundError 失败。
+                    let ms_eligible = dl_source::modelscope_eligible(&ms_repo_clean, &includes);
+                    let ms_ready = if ms_eligible { python_has_modelscope(py).await } else { false };
+                    if ms_eligible && !ms_ready {
+                        log::app_log(&format!(
+                            "downloads: auto probe skips ModelScope (modelscope not installed) python={}",
+                            py
+                        ));
+                    }
+                    let probe_ms_repo = if ms_ready { ms_repo_clean.as_str() } else { "" };
+                    let resolved = dl_source::resolve_source(repo, probe_ms_repo, &includes).await;
                     let chosen = resolved.source.clone();
                     auto_resolved = Some(resolved);
                     chosen
@@ -1666,7 +1767,7 @@ impl Runtime {
         let snap: Vec<DownloadJob>;
         {
             let mut inner = self.inner.lock().await;
-            let existing = downloads::find_download_job_index(&inner.downloads, repo, &source_norm, target_dir, &includes);
+            let existing = downloads::find_download_job_index(&inner.downloads, repo, &ms_repo_clean, &source_norm, target_dir, &includes);
             let now = now_ms();
             if let Some(idx) = existing {
                 let st = inner.downloads[idx].status.clone();
@@ -1680,6 +1781,8 @@ impl Runtime {
                 job.task_id = job.id.clone();
                 job.status = downloads::STATUS_QUEUED.to_string();
                 job.error.clear();
+                // 旧版 ModelScope 任务用 ms_repo 作为 repo 时迁移为当前请求的 HF repo，保留断点与锁定源。
+                job.repo = repo.to_string();
                 job.source = source_norm.clone();
                 if source_norm == dl_source::SOURCE_AUTO {
                     job.resolved_source = chosen_source.clone();
@@ -1691,6 +1794,7 @@ impl Runtime {
                 }
                 if job.progress >= 100 {
                     job.progress = 0;
+                    job.total_bytes = 0;
                     job.detail = "已加入下载队列，等待开始下载…".to_string();
                 } else {
                     job.detail = "已加入下载队列，等待从断点续传…".to_string();
@@ -1715,6 +1819,7 @@ impl Runtime {
                     include: includes.clone(),
                     status: downloads::STATUS_QUEUED.to_string(),
                     progress: 0,
+                    total_bytes: 0,
                     detail: "已加入下载队列，等待开始下载…".to_string(),
                     error: String::new(),
                     task_id: id.clone(),
@@ -2026,6 +2131,25 @@ pub(crate) async fn resolve_hf_cli_module(py: &str) -> &'static str {
     match process::run_capture(py, &args, None, &[], std::time::Duration::from_secs(20)).await {
         Ok(out) => hf_cli_module_from_probe_output(&out.stdout),
         Err(_) => HF_CLI_NEW_MODULE,
+    }
+}
+
+/// 2.9.2 追加修正：检测当前 Python 是否安装 modelscope（自动探测下载源前调用）。
+pub(crate) const MODELSCOPE_PROBE_SCRIPT: &str =
+    "import importlib.util as u\nprint('YES' if u.find_spec('modelscope') is not None else 'NO')";
+
+pub(crate) async fn python_has_modelscope(py: &str) -> bool {
+    let args = vec![
+        "-I".to_string(),
+        "-B".to_string(),
+        "-X".to_string(),
+        "utf8".to_string(),
+        "-c".to_string(),
+        MODELSCOPE_PROBE_SCRIPT.to_string(),
+    ];
+    match process::run_capture(py, &args, None, &[], std::time::Duration::from_secs(12)).await {
+        Ok(out) => out.code == 0 && out.stdout.trim() == "YES",
+        Err(_) => false,
     }
 }
 

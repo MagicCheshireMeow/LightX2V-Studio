@@ -6,6 +6,7 @@
 //! - `write_work_meta` 在生成成功后写入侧车元数据，供资产中心「载入参数」/「舞台」展示使用。
 //! - `remove_work` 只允许删除 roots（输出目录白名单）内的文件，并同步删除侧车 `.meta.json`。
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -60,21 +61,31 @@ fn mtime_ms(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+struct PendingWork {
+    path: String,
+    name: String,
+    dir: String,
+    ext: String,
+    kind: &'static str,
+    size_bytes: u64,
+    modified_ms: i64,
+}
+
 /// 扫描多个输出目录的一级媒体文件（去重目录与文件，按修改时间倒序，limit<=0 表示不限制）。
+/// 2.9.2 追加优化：先排序并按 limit 截断，再只读取最终保留作品的侧车 `.meta.json`；去重改用 HashSet。
 pub fn scan_works(dirs: &[String], limit: usize) -> Vec<WorkEntry> {
-    let mut seen_dirs: Vec<String> = Vec::new();
-    let mut seen_files: Vec<String> = Vec::new();
-    let mut out: Vec<WorkEntry> = Vec::new();
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
+    let mut pending: Vec<PendingWork> = Vec::new();
     for raw in dirs {
         let dir = raw.trim();
         if dir.is_empty() {
             continue;
         }
         let dkey = path_key(dir);
-        if seen_dirs.contains(&dkey) {
+        if !seen_dirs.insert(dkey) {
             continue;
         }
-        seen_dirs.push(dkey);
         let rd = match fs::read_dir(dir) {
             Ok(r) => r,
             Err(_) => continue,
@@ -98,16 +109,10 @@ pub fn scan_works(dirs: &[String], limit: usize) -> Vec<WorkEntry> {
                 None => continue,
             };
             let path_str = p.to_string_lossy().to_string();
-            let fkey = path_key(&path_str);
-            if seen_files.contains(&fkey) {
+            if !seen_files.insert(path_key(&path_str)) {
                 continue;
             }
-            seen_files.push(fkey);
-            let meta_val = fs::read_to_string(meta_path_for(&path_str))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-            out.push(WorkEntry {
-                path: path_str,
+            pending.push(PendingWork {
                 name: p
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
@@ -117,19 +122,36 @@ pub fn scan_works(dirs: &[String], limit: usize) -> Vec<WorkEntry> {
                     .map(|x| x.to_string_lossy().to_string())
                     .unwrap_or_default(),
                 ext,
-                kind: kind.to_string(),
+                kind,
                 size_bytes: meta.len(),
                 modified_ms: mtime_ms(&meta),
-                has_meta: meta_val.is_some(),
-                meta: meta_val,
+                path: path_str,
             });
         }
     }
-    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
-    if limit > 0 && out.len() > limit {
-        out.truncate(limit);
+    pending.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    if limit > 0 && pending.len() > limit {
+        pending.truncate(limit);
     }
-    out
+    pending
+        .into_iter()
+        .map(|item| {
+            let meta_val = fs::read_to_string(meta_path_for(&item.path))
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            WorkEntry {
+                path: item.path,
+                name: item.name,
+                dir: item.dir,
+                ext: item.ext,
+                kind: item.kind.to_string(),
+                size_bytes: item.size_bytes,
+                modified_ms: item.modified_ms,
+                has_meta: meta_val.is_some(),
+                meta: meta_val,
+            }
+        })
+        .collect()
 }
 
 /// 生成任务成功后写入 `<输出>.meta.json`（request 与队列快照同构，可供「载入参数」复用）。
@@ -146,7 +168,8 @@ pub fn write_work_meta(output: &str, task_name: &str, request: &GenerationReques
         "request": request,
     });
     let text = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
-    fs::write(meta_path_for(output), text.as_bytes()).map_err(|e| format!("写入作品元数据失败: {}", e))
+    crate::util::write_atomic(&meta_path_for(output), text.as_bytes())
+        .map_err(|e| format!("写入作品元数据失败: {}", e))
 }
 
 /// 删除白名单 roots 内的作品文件及其侧车元数据。

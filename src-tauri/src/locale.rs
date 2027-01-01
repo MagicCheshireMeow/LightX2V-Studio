@@ -1,7 +1,8 @@
 //! 外挂语言包（UX-I18N-01）：
-//! - 简体中文内置（编译期内嵌 locales/zh-CN.json，源文键字典）
+//! - 简体中文内置（编译期内嵌 locales/zh-CN.json.br，运行时按需解压解析为源文键字典；2.9.2 起不再内嵌 118KB 明文）
 //! - 其他语言由数据目录 / exe 同级 `locales/` 下的 `<code>.json.br`（Brotli，优先）或 `<code>.json`（回落）提供
 //! - 语言列表动态扫描两种后缀，不写死数量；界面不区分「内置 / 外挂」
+//! - 修改 locales/zh-CN.json 后需用 Brotli(q11, LGWIN=22, MODE_TEXT) 重新生成 locales/zh-CN.json.br 再构建
 
 use serde::Serialize;
 use serde_json::Value;
@@ -9,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const ZH_CN_JSON: &str = include_str!("../../locales/zh-CN.json");
+const ZH_CN_JSON_BR: &[u8] = include_bytes!("../../locales/zh-CN.json.br");
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -124,7 +125,9 @@ pub fn load_from_dirs(lang: &str, dirs: &[PathBuf]) -> Result<Value, String> {
         return Err(format!("非法语言代码: {lang}"));
     }
     if lang == "zh-CN" {
-        return parse_dict(ZH_CN_JSON);
+        let raw = decompress_brotli(ZH_CN_JSON_BR)?;
+        let text = String::from_utf8(raw).map_err(|e| format!("内置简体中文语言包不是有效 UTF-8: {e}"))?;
+        return parse_dict(&text);
     }
     let map = scan_in_dirs(dirs);
     let Some(path) = map.get(lang) else {
@@ -217,6 +220,44 @@ mod tests {
         assert_eq!(list[1].name, "English");
         assert_eq!(list[2].name, "日本語");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shipped_locale_key_sets_stay_in_sync() {
+        let zh = load_from_dirs("zh-CN", &[]).unwrap();
+        let en: Value = serde_json::from_str(include_str!("../../locales/en.json")).unwrap();
+        let tw: Value = serde_json::from_str(include_str!("../../locales/zh-TW.json")).unwrap();
+        let keys = |v: &Value| -> std::collections::BTreeSet<String> {
+            v.as_object()
+                .unwrap()
+                .keys()
+                .filter(|k| !k.starts_with("__"))
+                .cloned()
+                .collect()
+        };
+        let zk = keys(&zh);
+        let ek = keys(&en);
+        let tk = keys(&tw);
+        assert_eq!(zk, ek, "zh-CN 与 en 语言包键集合不一致");
+        assert_eq!(zk, tk, "zh-CN 与 zh-TW 语言包键集合不一致");
+        for k in [
+            "正在探测下载源…",
+            "正在启动…",
+            "上次中断 · 启动后自动续传",
+            "下载失败 · 可重试",
+            "重新下载",
+            "重试下载",
+            "磁盘空间可能不足",
+            "{a} 下载约需 {b} GB，建议预留 ≥ {c} GB；当前模型目录可用空间约 {d}。仍要继续下载吗？",
+            "仍然下载",
+            "已加入下载队列：{a}（将从 {b}% 断点续传，{c}）",
+            "{a} 个排队中",
+            "HuggingFace 官方源（huggingface.co）：海外网络或已配置代理时使用。",
+        ] {
+            assert!(zk.contains(k), "zh-CN 缺少键：{k}");
+            assert!(ek.contains(k), "en 缺少键：{k}");
+            assert!(tk.contains(k), "zh-TW 缺少键：{k}");
+        }
     }
 
     #[test]

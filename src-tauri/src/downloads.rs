@@ -51,6 +51,9 @@ pub struct DownloadJob {
     pub status: String,
     /// 0..100（完成时才到 100；运行中最高 99）
     pub progress: u32,
+    /// 2.9.2 追加：完整模型总字节数（用于把单文件 / 重建字节进度换算为整模型百分比；0 表示未知）
+    #[serde(default)]
+    pub total_bytes: u64,
     /// 最近一条进度 / 状态说明
     pub detail: String,
     pub error: String,
@@ -64,23 +67,31 @@ pub fn downloads_path() -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Vec<DownloadJob> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<DownloadJob>>(&s).ok())
-        .unwrap_or_default()
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<DownloadJob>>(&raw) {
+        Ok(jobs) => jobs,
+        Err(err) => {
+            // 2.9.2 追加修正：损坏的状态文件先改名备份保留证据，再以空队列启动，不能静默覆盖原文件。
+            let backup = crate::util::backup_corrupt_file(path);
+            crate::log::app_log(&format!(
+                "downloads: 状态文件解析失败（{}），已备份到 {}",
+                err,
+                backup
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "（备份失败）".to_string())
+            ));
+            Vec::new()
+        }
+    }
 }
 
 pub fn save(path: &Path, jobs: &[DownloadJob]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let json = serde_json::to_string(jobs).map_err(|e| format!("序列化下载任务失败：{}", e))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|e| format!("写入下载任务临时文件失败：{}", e))?;
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    fs::rename(&tmp, path).map_err(|e| format!("写入下载任务文件失败：{}", e))
+    // 直接 rename 原子覆盖，不再先删旧文件（避免中途崩溃丢失整个下载队列）。
+    crate::util::write_atomic(path, json.as_bytes()).map_err(|e| format!("写入下载任务文件失败：{}", e))
 }
 
 /// 启动恢复：上次进程退出时仍处于 running 的任务改为 interrupted（保留进度），
@@ -162,9 +173,118 @@ pub fn parse_overall_percent(line: &str) -> Option<u32> {
 
 /// 运行中整体进度只增不减（0..=99；真正退出码 0 才置 100%）。
 /// 单文件进度条、多线程并发文件条与 Reconstructing 重建条都会反复回到 0%，
-/// 不能作为模型整体进度；整体进度只由 `parse_overall_percent` 的汇总条驱动。
+/// 不能直接作为整体百分比；整体进度由「字节 / 完整模型总字节」或 `parse_overall_percent` 汇总条驱动，
+/// 并统一经本函数保证单调不回退。
 pub fn advance_progress(current: u32, observed: u32) -> u32 {
     current.max(observed.min(99))
+}
+
+/// 解析 tqdm 的字节数显示（如 `737B`、`33.1GB`、`2.51M`、`0.00`）。
+/// `divisor` 对应 tqdm 的 unit_divisor：HuggingFace / tqdm 默认 1000，ModelScope 显式 1024。
+pub fn parse_tqdm_bytes(text: &str, divisor: f64) -> Option<u64> {
+    let s = text.trim();
+    if s.is_empty() || !divisor.is_finite() || divisor <= 1.0 {
+        return None;
+    }
+    let mut end = 0usize;
+    let mut dots = 0usize;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_ascii_digit() || ch == ',' {
+            end = idx + ch.len_utf8();
+        } else if ch == '.' && dots == 0 {
+            dots += 1;
+            end = idx + 1;
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let number: String = s[..end].chars().filter(|c| *c != ',').collect();
+    let value: f64 = number.parse().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let unit = s[end..].trim();
+    let mult = match unit {
+        "" | "B" | "b" => 1.0,
+        "k" | "K" | "KB" | "kB" | "KiB" => divisor,
+        "M" | "MB" | "MiB" => divisor * divisor,
+        "G" | "GB" | "GiB" => divisor.powi(3),
+        "T" | "TB" | "TiB" => divisor.powi(4),
+        _ => return None,
+    };
+    Some((value * mult).round() as u64)
+}
+
+/// 读取进度条最后一个 `|` 之后的 `done/total` 字节对（忽略倍数速率与方括号剩余时间）。
+fn parse_tqdm_rate_pair(line: &str, divisor: f64) -> Option<(u64, u64)> {
+    let bar = line.rfind('|')?;
+    let after = &line[bar + 1..];
+    let stats = after.split('[').next().unwrap_or(after);
+    let stats = stats.split(',').next().unwrap_or(stats).trim();
+    let (done_s, total_s) = stats.split_once('/')?;
+    let done = parse_tqdm_bytes(done_s, divisor)?;
+    let total = parse_tqdm_bytes(total_s, divisor)?;
+    if total == 0 {
+        return None;
+    }
+    Some((done.min(total), total))
+}
+
+/// 解析 HuggingFace Xet 重建条：`Reconstructing (incomplete total...): 4%|...| 1.01MB / 28.2MB, ...`
+/// 返回 (已写字节累计 n, 当前进度条 total)。HF 的 total 会随文件开始递增，进度以 `n / 完整模型总字节` 为准。
+pub fn parse_hf_reconstruct_bytes(line: &str) -> Option<(u64, u64)> {
+    let t = line.trim_start();
+    if !t.starts_with("Reconstructing") {
+        return None;
+    }
+    parse_tqdm_rate_pair(t, 1000.0)
+}
+
+/// 解析单文件进度条：`Downloading [pytorch_model.bin]: 15%|...| 387k/2.51M [..]`（ModelScope）
+/// 或旧版 HF `model.safetensors: 45%|...| 3.2G/7.1G [..]`；返回 (文件名, 已下载字节, 文件总字节)。
+/// 汇总条 `Downloading: 5/11`、`Fetching N files`、`Reconstructing` 等不在此解析。
+pub fn parse_file_progress(line: &str, divisor: f64) -> Option<(String, u64, u64)> {
+    let t = line.trim_start();
+    if t.starts_with("Fetching ")
+        || t.starts_with("Reconstructing")
+        || t.starts_with("Reconstruction complete")
+    {
+        return None;
+    }
+    let colon = t.find(':')?;
+    let desc = t[..colon].trim();
+    if desc.is_empty() || desc == "Downloading" || desc.starts_with("Downloading bytes") {
+        return None;
+    }
+    let name = if let Some(rest) = desc.strip_prefix("Downloading [") {
+        rest.strip_suffix(']')?
+    } else {
+        desc
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let (done, total) = parse_tqdm_rate_pair(t, divisor)?;
+    Some((name.to_string(), done, total))
+}
+
+/// 解析 `Fetching N files` 中的文件总数，用于识别单文件下载（如 Singularity V3）。
+pub fn parse_fetching_files_total(line: &str) -> Option<u64> {
+    let t = line.trim_start();
+    let rest = t.strip_prefix("Fetching ")?;
+    let (num, _) = rest.split_once(" files")?;
+    num.trim().parse::<u64>().ok()
+}
+
+/// 字节进度换算为整模型百分比（0..=100）；总字节未知或为 0 时返回 None，由调用方回退到文件计数进度。
+pub fn byte_progress_percent(done: u64, total: u64) -> Option<u32> {
+    if total == 0 {
+        return None;
+    }
+    Some(((done.min(total) as u128 * 100) / total as u128) as u32)
 }
 
 /// 2.9.2：下载调度选择器（纯函数，便于单测）。
@@ -226,20 +346,22 @@ pub fn concrete_job_source(job: &DownloadJob) -> Option<String> {
 }
 
 /// 查找可复用的同模型下载任务（纯函数，便于单测）：返回最合适的任务下标。
-/// 匹配条件：同仓库 / 目标目录 / include；source 精确匹配，或 source=auto 请求匹配旧版
-/// 具体源（huggingface / hf-mirror / modelscope）且未带 resolved_source 的遗留任务。
-/// 排序：精确 source 优先于遗留任务；可续传（非 completed 且 0<progress<100）优先；较新的优先。
+/// 匹配条件：同仓库（或旧版 ModelScope 仓库别名 `ms_repo`）/ 目标目录 / include；source 精确匹配，
+/// 或 source=auto 请求匹配旧版具体源（huggingface / hf-mirror / modelscope）且未带 resolved_source 的遗留任务。
+/// 排序：精确 source 优先于遗留任务；可续传（非 completed 且 progress<100，包含 0%）优先；较新的优先。
 pub fn find_download_job_index(
     jobs: &[DownloadJob],
     repo: &str,
+    ms_repo: &str,
     source_norm: &str,
     target_dir: &str,
     includes: &[String],
 ) -> Option<usize> {
     let req_inc: Vec<&str> = includes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let ms_repo = ms_repo.trim();
     let mut best: Option<((u8, u8, i64), usize)> = None;
     for (idx, job) in jobs.iter().enumerate() {
-        if job.kind != "model" || job.repo != repo || job.target_dir != target_dir {
+        if job.kind != "model" || job.target_dir != target_dir {
             continue;
         }
         let job_inc: Vec<&str> = job.include.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
@@ -247,14 +369,25 @@ pub fn find_download_job_index(
             continue;
         }
         let job_source = crate::dl_source::normalize_source(&job.source);
+        let resolved = job.resolved_source.trim().to_lowercase();
+        // 旧版 auto 请求 ModelScope 时旧任务 repo 可能是 ms_repo（如 MiniMax/MiniMax-H3），
+        // 而新前端统一用 HF 仓库名请求；允许按 ms_repo 别名命中并迁移，避免显示旧任务却新建重复任务。
+        let alias_match = !ms_repo.is_empty()
+            && job.repo == ms_repo
+            && (job_source == crate::dl_source::SOURCE_MODELSCOPE
+                || resolved == crate::dl_source::SOURCE_MODELSCOPE
+                || job_source == crate::dl_source::SOURCE_AUTO);
+        if job.repo != repo && !alias_match {
+            continue;
+        }
         let exact = job_source == source_norm;
         let legacy = source_norm == crate::dl_source::SOURCE_AUTO
-            && job.resolved_source.trim().is_empty()
+            && resolved.is_empty()
             && job_source != crate::dl_source::SOURCE_AUTO;
         if !exact && !legacy {
             continue;
         }
-        let resumable = job.status != STATUS_COMPLETED && job.progress > 0 && job.progress < 100;
+        let resumable = job.status != STATUS_COMPLETED && job.progress < 100;
         let score = (
             if exact { 0 } else { 1 },
             if resumable { 0 } else { 1 },
@@ -330,6 +463,7 @@ mod tests {
             include: vec![],
             status: status.to_string(),
             progress: 42,
+            total_bytes: 0,
             detail: String::new(),
             error: String::new(),
             task_id: id.to_string(),
@@ -576,14 +710,81 @@ mod tests {
         wrong_source.resolved_source.clear();
         wrong_source.updated_at = 999;
 
-        let jobs = vec![legacy, exact_old, exact_new, wrong_source];
-        // 精确 auto 匹配优先于遗留任务；同为精确匹配时可续传优先于较新
-        assert_eq!(find_download_job_index(&jobs, &jobs[0].repo, "auto", &jobs[0].target_dir, &[]), Some(2));
+        let jobs = vec![legacy, exact_old.clone(), exact_new.clone(), wrong_source];
+        // 精确 auto 匹配优先于遗留任务；progress=0 的未完成任务同样视为可续传，较新的 exact_old 优先
+        assert_eq!(find_download_job_index(&jobs, &jobs[0].repo, "", "auto", &jobs[0].target_dir, &[]), Some(1));
+        // 已完成的较新 exact_new 不如可续传的 exact_old 优先
+        let mut done_new = exact_new.clone();
+        done_new.status = STATUS_COMPLETED.to_string();
+        let jobs2 = vec![jobs[0].clone(), exact_old.clone(), done_new];
+        assert_eq!(find_download_job_index(&jobs2, &jobs2[0].repo, "", "auto", &jobs2[0].target_dir, &[]), Some(1));
         // 仅有遗留任务时 auto 请求复用旧具体源任务（保留断点），而不是新建
         let only_legacy = vec![jobs[0].clone()];
-        assert_eq!(find_download_job_index(&only_legacy, &only_legacy[0].repo, "auto", &only_legacy[0].target_dir, &[]), Some(legacy_idx));
+        assert_eq!(find_download_job_index(&only_legacy, &only_legacy[0].repo, "", "auto", &only_legacy[0].target_dir, &[]), Some(legacy_idx));
         assert_eq!(concrete_job_source(&only_legacy[0]).as_deref(), Some("hf-mirror"));
         // 显式 huggingface 请求不应匹配 hf-mirror 遗留任务
-        assert_eq!(find_download_job_index(&only_legacy, &only_legacy[0].repo, "huggingface", &only_legacy[0].target_dir, &[]), None);
+        assert_eq!(find_download_job_index(&only_legacy, &only_legacy[0].repo, "", "huggingface", &only_legacy[0].target_dir, &[]), None);
+    }
+
+    #[test]
+    fn legacy_modelscope_repo_alias_matches_auto_request_and_keeps_resume() {
+        let mut legacy = sample("dl-ms-legacy", STATUS_PAUSED);
+        legacy.repo = "MiniMax/MiniMax-H3".to_string();
+        legacy.source = "modelscope".to_string();
+        legacy.progress = 0;
+        let req_repo = "MiniMaxAI/MiniMax-H3";
+        let ms_repo = "MiniMax/MiniMax-H3";
+        assert_eq!(find_download_job_index(&[legacy.clone()], req_repo, ms_repo, "auto", &legacy.target_dir, &[]), Some(0));
+        // 显式 huggingface 请求不能命中旧 ModelScope 任务
+        assert_eq!(find_download_job_index(&[legacy.clone()], req_repo, ms_repo, "huggingface", &legacy.target_dir, &[]), None);
+        assert_eq!(concrete_job_source(&legacy).as_deref(), Some("modelscope"));
+    }
+
+    #[test]
+    fn byte_progress_parsers_cover_hf_single_file_and_modelscope() {
+        let total = 66_280_502_560u64;
+        let line = "Reconstructing (incomplete total...):  50%|█████     | 33.1GB / 66.3GB,  103kB/s";
+        let (done, line_total) = parse_hf_reconstruct_bytes(line).expect("hf reconstruct bytes");
+        assert_eq!(done, 33_100_000_000);
+        assert_eq!(line_total, 66_300_000_000);
+        assert_eq!(byte_progress_percent(line_total, total), Some(100));
+        assert_eq!(byte_progress_percent(33_100_000_000, total), Some(49));
+        assert_eq!(byte_progress_percent(1, 0), None);
+
+        let ms = "Downloading [pytorch_model.bin]:  15%|█▌        | 387k/2.51M [00:00<00:01, 1.91MB/s]";
+        let (name, d, t) = parse_file_progress(ms, 1024.0).expect("ms file progress");
+        assert_eq!(name, "pytorch_model.bin");
+        assert_eq!(d, 387 * 1024);
+        assert_eq!(t, (2.51f64 * 1024.0 * 1024.0).round() as u64);
+        let old_hf = "model-00001.safetensors:  45%|████ | 3.2G/7.1G [01:00<01:10]";
+        let (n2, d2, t2) = parse_file_progress(old_hf, 1000.0).expect("old hf file progress");
+        assert_eq!(n2, "model-00001.safetensors");
+        assert_eq!(d2, 3_200_000_000);
+        assert_eq!(t2, 7_100_000_000);
+        assert_eq!(parse_file_progress("Fetching 10 files:  70%|...| 7/10", 1000.0), None);
+        assert_eq!(parse_file_progress("Downloading:  45%|...| 5/11 [00:01]", 1024.0), None);
+        assert_eq!(parse_fetching_files_total("Fetching 1 files:   0%|          | 0/1 [00:00<?, ?it/s]"), Some(1));
+        assert_eq!(parse_fetching_files_total("Fetching 10 files:  70%|..."), Some(10));
+        assert_eq!(parse_fetching_files_total("other"), None);
+    }
+
+    #[test]
+    fn corrupt_state_is_backed_up_instead_of_silently_overwritten() {
+        let dir = std::env::temp_dir().join(format!("lx2v-dl-corrupt-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("download-tasks.json");
+        fs::write(&path, b"{not-json").unwrap();
+        let jobs = load(&path);
+        assert!(jobs.is_empty());
+        assert!(!path.exists());
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), b"{not-json");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

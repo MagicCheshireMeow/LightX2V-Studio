@@ -1243,5 +1243,17 @@
  "该模型暂无 ModelScope 官方仓库，请切换到自动探测、hf-mirror 镜像 / HuggingFace": "This model has no official ModelScope repo; switch to Auto-detect, hf-mirror mirror or HuggingFace",
  "已按自动探测选择 {a} 并复制对应命令": "Auto-detect chose {a}; matching command copied",
  "自动探测下载源失败：{a}": "Auto-detect download source failed: {a}",
- "自动探测（默认） / HF / hf-mirror / ModelScope": "Auto (default) / HF / hf-mirror / ModelScope"
+ "自动探测（默认） / HF / hf-mirror / ModelScope": "Auto (default) / HF / hf-mirror / ModelScope",
+ "正在探测下载源…": "Detecting download source…",
+ "正在启动…": "Starting…",
+ "上次中断 · 启动后自动续传": "Interrupted · auto-resume on launch",
+ "下载失败 · 可重试": "Download failed · retryable",
+ "重新下载": "Redownload",
+ "重试下载": "Retry download",
+ "磁盘空间可能不足": "Disk space may be insufficient",
+ "{a} 下载约需 {b} GB，建议预留 ≥ {c} GB；当前模型目录可用空间约 {d}。仍要继续下载吗？": "{a} needs about {b} GB to download; at least {c} GB is recommended. Available space in the current model folder is about {d}. Continue downloading?",
+ "仍然下载": "Download anyway",
+ "已加入下载队列：{a}（将从 {b}% 断点续传，{c}）": "Added to download queue: {a} (will resume from {b}% via {c})",
+ "{a} 个排队中": "{a} queued",
+ "HuggingFace 官方源（huggingface.co）：海外网络或已配置代理时使用。": "HuggingFace official (huggingface.co): use on overseas networks or when a proxy is configured."
 }

@@ -1007,6 +1007,11 @@ impl Installer {
         })
     }
 
+    /// 2.9.2 追加修正：安装任务是否仍在运行（启动恢复时用于等待安装完成后再自动续传模型下载）。
+    pub async fn is_running(&self) -> bool {
+        self.inner.lock().await.state == "running"
+    }
+
     /// 取出上次应用退出时中断的安装任务（仅一次；自动续装由 setup 启动）。
     pub fn take_resume_opts(&self) -> Option<InstallOptions> {
         self.resume_opts.lock().unwrap_or_else(|p| p.into_inner()).take()
@@ -1022,10 +1027,6 @@ impl Installer {
         if let Some(pid) = pid {
             kill_tree(pid);
         }
-    }
-
-    pub async fn is_running(&self) -> bool {
-        self.inner.lock().await.state == "running"
     }
 
     fn view(inner: &InstallInner, with_log: bool) -> InstallStateView {

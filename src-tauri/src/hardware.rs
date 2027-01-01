@@ -20,6 +20,8 @@ use crate::process::run_capture;
 
 const GPU_CACHE_TTL: Duration = Duration::from_millis(700);
 const NVIDIA_QUERY_TIMEOUT: Duration = Duration::from_secs(4);
+/// 2.9.2 追加优化：nvidia-smi 只补充温度 / 功耗，独立缓存 12 秒，避免前端 3 秒轮询反复启动子进程。
+const NVIDIA_EXTRA_CACHE_TTL: Duration = Duration::from_secs(12);
 const VENDOR_NVIDIA: u32 = 0x10DE;
 const VENDOR_INTEL: u32 = 0x8086;
 const VENDOR_AMD: u32 = 0x1002;
@@ -77,6 +79,10 @@ pub struct HwSnapshot {
 
 // 缓存键：设备索引 + 后端类别（0 auto / 1 cuda / 2 xpu / 3 rocm / 4 other / 5 cpu）
 static GPU_CACHE: std::sync::Mutex<Option<(Instant, u32, u8, HwGpu)>> = std::sync::Mutex::new(None);
+/// nvidia-smi 补充指标（温度 / 功耗）独立缓存：与 700ms 的原生 GPU 缓存分离，避免每 3 秒轮询都启动 nvidia-smi。
+static NVIDIA_EXTRA_CACHE: std::sync::Mutex<Option<(Instant, u32, u8, HwGpu)>> = std::sync::Mutex::new(None);
+/// nvidia-smi 查询失败后的短冷却（同设备 / 同后端 12 秒内不重复冷启动子进程，避免每个轮询周期都阻塞到超时）。
+static NVIDIA_EXTRA_FAIL: std::sync::Mutex<Option<(Instant, u32, u8)>> = std::sync::Mutex::new(None);
 #[cfg(windows)]
 static CPU_LAST: std::sync::Mutex<Option<(u64, u64, u64)>> = std::sync::Mutex::new(None);
 #[cfg(windows)]
@@ -614,6 +620,53 @@ async fn nvidia_smi_query(device: u32) -> Option<HwGpu> {
     }
 }
 
+/// 带 12 秒缓存的 nvidia-smi 补充查询；查询失败时可回落上一次成功值（`allow_stale` 仅用于原生指标已有时）。
+async fn nvidia_smi_cached(device: u32, key: u8, allow_stale: bool) -> Option<HwGpu> {
+    let (fresh, last) = {
+        let guard = NVIDIA_EXTRA_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match *guard {
+            Some((at, cached_dev, cached_key, ref cached)) if cached_dev == device && cached_key == key => {
+                (at.elapsed() < NVIDIA_EXTRA_CACHE_TTL, Some(cached.clone()))
+            }
+            _ => (false, None),
+        }
+    };
+    if fresh {
+        return last;
+    }
+    let recent_fail = {
+        let guard = NVIDIA_EXTRA_FAIL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        matches!(*guard, Some((at, dev, k)) if dev == device && k == key && at.elapsed() < NVIDIA_EXTRA_CACHE_TTL)
+    };
+    if recent_fail {
+        return if allow_stale { last } else { None };
+    }
+    match nvidia_smi_query(device).await {
+        Some(extra) => {
+            let mut guard = NVIDIA_EXTRA_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some((Instant::now(), device, key, extra.clone()));
+            let mut fail_guard = NVIDIA_EXTRA_FAIL
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *fail_guard = None;
+            Some(extra)
+        }
+        None => {
+            let mut fail_guard = NVIDIA_EXTRA_FAIL
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *fail_guard = Some((Instant::now(), device, key));
+            if allow_stale { last } else { None }
+        }
+    }
+}
+
 fn gpu_native_blocking(device: u32, backend: Option<String>) -> Option<(HwGpu, u32)> {
     #[cfg(windows)]
     {
@@ -648,7 +701,7 @@ async fn gpu_live(device: Option<u32>, backend: Option<&str>) -> HwGpu {
     let gpu = if let Some((mut gpu, vendor)) = native {
         // 仅 NVIDIA 显卡在允许的后端下用 nvidia-smi 补充温度 / 功耗；基础指标始终来自系统原生接口。
         if vendor == VENDOR_NVIDIA && allows_nvidia_smi(backend) {
-            if let Some(extra) = nvidia_smi_query(dev).await {
+            if let Some(extra) = nvidia_smi_cached(dev, key, true).await {
                 if gpu.util.is_none() {
                     gpu.util = extra.util;
                 }
@@ -665,8 +718,8 @@ async fn gpu_live(device: Option<u32>, backend: Option<&str>) -> HwGpu {
         }
         gpu
     } else if allows_nvidia_smi(backend) {
-        // DXGI / PDH 完全不可用时的兜底（极老系统）：仍尝试 NVIDIA CLI。
-        nvidia_smi_query(dev)
+        // DXGI / PDH 完全不可用时的兜底（极老系统）：仍尝试 NVIDIA CLI（可复用 12 秒缓存）。
+        nvidia_smi_cached(dev, key, false)
             .await
             .unwrap_or_else(|| HwGpu::unavailable(dev))
     } else {

@@ -292,7 +292,7 @@
     { name: "Wan2.2-TI2V-5B", hf: "Wan-AI/Wan2.2-TI2V-5B", folder: "Wan2.2-TI2V-5B", tag: "T2V/I2V", sizeGb: 31.85, reserveGb: 36, note: "5B 轻量文/图生视频" },
     { name: "Wan2.2-Distill-Models", hf: "lightx2v/Wan2.2-Distill-Models", ms: null, folder: "Wan2.2-Distill-Models", tag: "LoRA · 蒸馏", tagClass: "lora", lora: true, sizeGb: 368, reserveGb: 405, note: "LightX2V 官方 Wan2.2 蒸馏 / LoRA（仓库含多套权重，体积很大）" },
     { name: "Wan2.1-Distill-Models", hf: "lightx2v/Wan2.1-Distill-Models", ms: null, folder: "Wan2.1-Distill-Models", tag: "LoRA · 蒸馏", tagClass: "lora", lora: true, sizeGb: 241.35, reserveGb: 266, note: "LightX2V 官方 Wan2.1 蒸馏 / LoRA（仓库含多套权重）" },
-    { name: "HunyuanVideo-1.5", hf: "tencent/HunyuanVideo-1.5", folder: "HunyuanVideo-1.5", tag: "T2V/I2V", sizeGb: 346.24, reserveGb: 381, note: "腾讯混元视频 1.5（仓库含多规格权重）" },
+    { name: "HunyuanVideo-1.5", hf: "tencent/HunyuanVideo-1.5", ms: null, folder: "HunyuanVideo-1.5", tag: "T2V/I2V", sizeGb: 346.24, reserveGb: 381, note: "腾讯混元视频 1.5（仓库含多规格权重）" },
     { name: "Qwen-Image", hf: "Qwen/Qwen-Image", folder: "Qwen-Image", tag: "T2I/I2I", sizeGb: 53.74, reserveGb: 60, note: "通义千问图像生成模型" },
     { name: "Qwen-Image-Edit-2511", hf: "Qwen/Qwen-Image-Edit-2511", folder: "Qwen-Image-Edit-2511", tag: "I2I", sizeGb: 53.76, reserveGb: 60, note: "Qwen 图像编辑模型" }
   ];
@@ -407,30 +407,61 @@
   let STAGE_WORK = null;
   let PICK_TARGET = null;
   let PICK_SELECTED = new Set();
-  // 2.9.2：预览图 LRU 缓存（最多 16 张）+ 并发上限 3 的整图读取队列
+  // 2.9.2：预览图 LRU 缓存（最多 16 张且总字符预算 64MB，按 base64 近似 2 字节/字符计）+ 并发上限 3 的整图读取队列
+  // 2.9.2 追加修正：缓存 key 带文件版本（mtime+size）；同路径覆盖后自动失效，删除作品时清理全部版本条目。
   const WORK_IMG_CACHE = new Map();
   const WORK_IMG_CACHE_MAX = 16;
+  const WORK_IMG_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+  let WORK_IMG_CACHE_BYTES = 0;
   const WORK_IMG_INFLIGHT = new Map();
   const IMG_READ_QUEUE = [];
   const IMG_READ_CONCURRENCY = 3;
   let IMG_READ_ACTIVE = 0;
 
+  function workImageBytes(url) {
+    return String(url || "").length * 2;
+  }
+
+  function workImageVersion(w) {
+    return `${Number(w && w.modifiedMs) || 0}:${Number(w && w.sizeBytes) || 0}`;
+  }
+
   function cacheGetWorkImage(key) {
     if (!WORK_IMG_CACHE.has(key)) return "";
-    const url = WORK_IMG_CACHE.get(key);
+    const entry = WORK_IMG_CACHE.get(key);
     WORK_IMG_CACHE.delete(key);
-    WORK_IMG_CACHE.set(key, url);
-    return url;
+    WORK_IMG_CACHE.set(key, entry);
+    return entry.url;
   }
 
   function cacheSetWorkImage(key, url) {
     if (!url) return;
-    if (WORK_IMG_CACHE.has(key)) WORK_IMG_CACHE.delete(key);
-    WORK_IMG_CACHE.set(key, url);
-    while (WORK_IMG_CACHE.size > WORK_IMG_CACHE_MAX) {
-      const oldest = WORK_IMG_CACHE.keys().next().value;
-      WORK_IMG_CACHE.delete(oldest);
+    if (WORK_IMG_CACHE.has(key)) {
+      WORK_IMG_CACHE_BYTES -= WORK_IMG_CACHE.get(key).bytes || 0;
+      WORK_IMG_CACHE.delete(key);
     }
+    const bytes = workImageBytes(url);
+    if (bytes > WORK_IMG_CACHE_MAX_BYTES) return;
+    WORK_IMG_CACHE.set(key, { url, bytes });
+    WORK_IMG_CACHE_BYTES += bytes;
+    while (WORK_IMG_CACHE.size > WORK_IMG_CACHE_MAX || WORK_IMG_CACHE_BYTES > WORK_IMG_CACHE_MAX_BYTES) {
+      const oldest = WORK_IMG_CACHE.keys().next().value;
+      const old = WORK_IMG_CACHE.get(oldest);
+      WORK_IMG_CACHE.delete(oldest);
+      WORK_IMG_CACHE_BYTES -= (old && old.bytes) || 0;
+    }
+  }
+
+  function cacheDropWorkImage(path) {
+    const base = normKey(path);
+    for (const key of Array.from(WORK_IMG_CACHE.keys())) {
+      if (key === base || key.startsWith(base + "|")) {
+        const old = WORK_IMG_CACHE.get(key);
+        WORK_IMG_CACHE.delete(key);
+        WORK_IMG_CACHE_BYTES -= (old && old.bytes) || 0;
+      }
+    }
+    if (WORK_IMG_CACHE_BYTES < 0) WORK_IMG_CACHE_BYTES = 0;
   }
 
   function pumpImageReadQueue() {
@@ -443,8 +474,9 @@
     }
   }
 
-  function readImageCached(path) {
-    const key = normKey(path);
+  function readImageCached(path, version) {
+    const ver = (version === undefined || version === null) ? "" : String(version);
+    const key = normKey(path) + (ver ? "|" + ver : "");
     const hit = cacheGetWorkImage(key);
     if (hit) return Promise.resolve(hit);
     if (WORK_IMG_INFLIGHT.has(key)) return WORK_IMG_INFLIGHT.get(key);
@@ -1975,7 +2007,8 @@
     if (source === "hf-mirror") {
       return `set HF_ENDPOINT=https://hf-mirror.com && "${py}" -m ${hfMod} ${hfArgs} ${repo}${inc} --local-dir "${target}"`;
     }
-    return `"${py}" -m ${hfMod} ${hfArgs} ${repo}${inc} --local-dir "${target}"`;
+    // 2.9.2 追加修正：显式官方源覆盖用户环境继承的 HF_ENDPOINT，避免实际仍走镜像。
+    return `set HF_ENDPOINT=https://huggingface.co && "${py}" -m ${hfMod} ${hfArgs} ${repo}${inc} --local-dir "${target}"`;
   }
 
   function catalogCommand(item) {
@@ -2133,7 +2166,11 @@
       const oa = Object.prototype.hasOwnProperty.call(order, a.status) ? order[a.status] : 9;
       const ob = Object.prototype.hasOwnProperty.call(order, b.status) ? order[b.status] : 9;
       if (oa !== ob) return oa - ob;
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
+      // 2.9.2 追加修正：同状态按创建时间 / id 稳定排序；updatedAt 随进度刷新，不能参与排序否则队列每次跳动。
+      const ca = Number(a.createdAt) || 0;
+      const cb = Number(b.createdAt) || 0;
+      if (ca !== cb) return cb - ca;
+      return String(a.id || "").localeCompare(String(b.id || ""));
     });
     const active = jobs.filter((j) => j.status === "running");
     const queued = jobs.filter((j) => j.status === "queued");
@@ -4552,7 +4589,7 @@
   async function loadThumbInto(el, w) {
     if (!el || !w) return;
     try {
-      const url = await readImageCached(w.path);
+      const url = await readImageCached(w.path, workImageVersion(w));
       if (!url || !el.isConnected) return;
       if (el.tagName === "IMG") { el.src = url; el.style.display = "block"; }
       else el.innerHTML = `<img src="${url}" alt="">`;
@@ -4615,7 +4652,7 @@
     if (w.kind === "image") {
       body.innerHTML = `<img id="stageImg" alt="${esc(w.name)}" style="display:none">${metaHtml}${promptHtml}`;
       try {
-        const url = await readImageCached(w.path);
+        const url = await readImageCached(w.path, workImageVersion(w));
         if (STAGE_WORK && normKey(STAGE_WORK.path) === normKey(w.path)) {
           const img = $("stageImg");
           if (img && url) { img.src = url; img.style.display = "block"; }
@@ -4665,7 +4702,7 @@
           CONFIG.library.favorites = (CONFIG.library.favorites || []).filter((p) => normKey(p) !== normKey(w.path));
           await saveConfigNow();
         }
-        WORK_IMG_CACHE.delete(normKey(w.path));
+        cacheDropWorkImage(w.path);
         if (STAGE_WORK && normKey(STAGE_WORK.path) === normKey(w.path)) STAGE_WORK = null;
         await syncQueueOutputState();
         await refreshWorks();
@@ -4776,7 +4813,7 @@
           await invoke("removeWork", { path: w.path, roots: workDirs() });
           okCount += 1;
           const k = normKey(w.path);
-          WORK_IMG_CACHE.delete(k);
+          cacheDropWorkImage(w.path);
           ASSET_SEL.works.delete(k);
           if (STAGE_WORK && normKey(STAGE_WORK.path) === k) STAGE_WORK = null;
           if (CONFIG && CONFIG.library) {

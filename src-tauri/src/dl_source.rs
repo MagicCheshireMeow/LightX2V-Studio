@@ -26,6 +26,10 @@ const PROBE_MAX_TIME_SECS: &str = "6";
 const PROBE_HARD_TIMEOUT: Duration = Duration::from_secs(8);
 const CACHE_TTL_OK: Duration = Duration::from_secs(120);
 const CACHE_TTL_FAIL: Duration = Duration::from_secs(15);
+const TOTAL_CONNECT_TIMEOUT_SECS: &str = "4";
+const TOTAL_MAX_TIME_SECS: &str = "10";
+const TOTAL_CACHE_TTL_OK: Duration = Duration::from_secs(600);
+const TOTAL_CACHE_TTL_FAIL: Duration = Duration::from_secs(30);
 
 /// 把前端 / 配置文件传入的下载源归一化为已知值；未知值回落到 auto。
 pub fn normalize_source(input: &str) -> String {
@@ -268,6 +272,185 @@ async fn probe_url(source: &str, url: &str) -> ProbeOutcome {
     }
 }
 
+/// 2.9.2 追加修正：完整模型文件列表 API（用于计算整模型总字节数，把单文件 / 重建字节进度换算为整体百分比）。
+pub fn file_tree_url(source: &str, repo: &str) -> String {
+    let repo = repo.trim().trim_matches('/');
+    match source {
+        SOURCE_MODELSCOPE => format!(
+            "https://www.modelscope.cn/api/v1/models/{}/repo/files?Revision=master&Recursive=true",
+            repo
+        ),
+        SOURCE_HF_MIRROR => format!("https://hf-mirror.com/api/models/{}/tree/main?recursive=true", repo),
+        _ => format!("https://huggingface.co/api/models/{}/tree/main?recursive=true", repo),
+    }
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            mark = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn include_matches(path: &str, include: &[String]) -> bool {
+    let pats: Vec<&str> = include.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if pats.is_empty() {
+        return true;
+    }
+    pats.iter().any(|pat| glob_match(pat, path))
+}
+
+/// 解析文件树 API 并汇总完整模型字节数（支持 include 过滤；未知 / 空仓返回 None）。
+/// HuggingFace：`[{type:"file", path, size, lfs:{size}}]`（LFS 大文件以 lfs.size 为准）；
+/// ModelScope：`{Data:{Files:[{Type:"blob"|"tree", Path, Size}]}}`（仅统计 blob）。
+pub fn parse_total_bytes(source: &str, body: &str, include: &[String]) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let mut total: u128 = 0;
+    let mut matched = 0u64;
+    if normalize_source(source) == SOURCE_MODELSCOPE {
+        let files = v.get("Data")?.get("Files")?.as_array()?;
+        for item in files {
+            let typ = item.get("Type").and_then(|x| x.as_str()).unwrap_or("blob");
+            if typ.eq_ignore_ascii_case("tree") || typ.eq_ignore_ascii_case("directory") {
+                continue;
+            }
+            let Some(path) = item.get("Path").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            if !include_matches(path, include) {
+                continue;
+            }
+            let size = item.get("Size").and_then(|x| x.as_u64()).unwrap_or(0);
+            total = total.saturating_add(size as u128);
+            matched += 1;
+        }
+    } else {
+        let files = v.as_array()?;
+        for item in files {
+            let typ = item.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if !typ.eq_ignore_ascii_case("file") {
+                continue;
+            }
+            let Some(path) = item.get("path").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            if !include_matches(path, include) {
+                continue;
+            }
+            let lfs_size = item
+                .get("lfs")
+                .and_then(|l| l.get("size"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let size = if lfs_size > 0 {
+                lfs_size
+            } else {
+                item.get("size").and_then(|x| x.as_u64()).unwrap_or(0)
+            };
+            total = total.saturating_add(size as u128);
+            matched += 1;
+        }
+    }
+    if matched == 0 || total == 0 {
+        return None;
+    }
+    u64::try_from(total).ok()
+}
+
+struct TotalCacheEntry {
+    at: Instant,
+    bytes: Option<u64>,
+}
+
+fn total_cache() -> &'static Mutex<HashMap<String, TotalCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, TotalCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn total_cache_lookup(key: &str) -> Option<Option<u64>> {
+    let guard = total_cache().lock().ok()?;
+    let entry = guard.get(key)?;
+    let ttl = if entry.bytes.is_some() { TOTAL_CACHE_TTL_OK } else { TOTAL_CACHE_TTL_FAIL };
+    if entry.at.elapsed() <= ttl {
+        Some(entry.bytes)
+    } else {
+        None
+    }
+}
+
+fn total_cache_store(key: String, bytes: Option<u64>) {
+    if let Ok(mut guard) = total_cache().lock() {
+        guard.insert(key, TotalCacheEntry { at: Instant::now(), bytes });
+    }
+}
+
+/// 查询完整模型总字节数（带缓存与短超时；失败返回 0，由调用方回退到文件计数进度）。
+pub async fn fetch_total_bytes(source: &str, repo: &str, include: &[String]) -> u64 {
+    let repo = repo.trim().trim_matches('/');
+    if repo.is_empty() {
+        return 0;
+    }
+    let includes: Vec<String> = include
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let key = format!("{}|{}|{}", normalize_source(source), repo, includes.join(","));
+    if let Some(cached) = total_cache_lookup(&key) {
+        return cached.unwrap_or(0);
+    }
+    let url = file_tree_url(source, repo);
+    let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let mut cmd = Command::new(curl_bin);
+    hide_console(&mut cmd);
+    cmd.args([
+        "-sS",
+        "-L",
+        "--compressed",
+        "--connect-timeout",
+        TOTAL_CONNECT_TIMEOUT_SECS,
+        "--max-time",
+        TOTAL_MAX_TIME_SECS,
+        &url,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+    let result = async {
+        let child = cmd.spawn().ok()?;
+        let output = tokio::time::timeout(Duration::from_secs(12), child.wait_with_output()).await.ok()?.ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let body = String::from_utf8_lossy(&output.stdout);
+        parse_total_bytes(source, &body, &includes)
+    }
+    .await;
+    total_cache_store(key, result);
+    result.unwrap_or(0)
+}
+
 /// 自动探测并解析模型的下载源（仅用于 source=auto；显式源不调用本函数）。
 pub async fn resolve_source(repo: &str, ms_repo: &str, include: &[String]) -> ResolvedSource {
     let repo = repo.trim();
@@ -417,6 +600,41 @@ mod tests {
         assert!(modelscope_eligible("MiniMax/MiniMax-H3", &["  ".to_string()]));
         assert!(!modelscope_eligible("", &[]));
         assert!(!modelscope_eligible("MiniMax/MiniMax-H3", &["bf16.safetensors".to_string()]));
+    }
+
+    #[test]
+    fn file_tree_urls_and_total_bytes_parsing() {
+        assert_eq!(
+            file_tree_url(SOURCE_HF, "Wan-AI/Wan2.1-T2V-1.3B"),
+            "https://huggingface.co/api/models/Wan-AI/Wan2.1-T2V-1.3B/tree/main?recursive=true"
+        );
+        assert_eq!(
+            file_tree_url(SOURCE_HF_MIRROR, "DataifyResearch/Minimax-h3_Singularity_V3"),
+            "https://hf-mirror.com/api/models/DataifyResearch/Minimax-h3_Singularity_V3/tree/main?recursive=true"
+        );
+        assert_eq!(
+            file_tree_url(SOURCE_MODELSCOPE, "MiniMax/MiniMax-H3"),
+            "https://www.modelscope.cn/api/v1/models/MiniMax/MiniMax-H3/repo/files?Revision=master&Recursive=true"
+        );
+        let hf = r#"[
+            {"type":"file","path":"config.json","size":662},
+            {"type":"file","path":"model.safetensors","size":130,"lfs":{"size":66280502560}},
+            {"type":"directory","path":"assets","size":0}
+        ]"#;
+        assert_eq!(parse_total_bytes(SOURCE_HF_MIRROR, hf, &[]), Some(66280503222));
+        assert_eq!(
+            parse_total_bytes(SOURCE_HF_MIRROR, hf, &["model.safetensors".to_string()]),
+            Some(66280502560)
+        );
+        assert_eq!(parse_total_bytes(SOURCE_HF_MIRROR, hf, &["other.bin".to_string()]), None);
+        let ms = r#"{"Code":200,"Data":{"Files":[
+            {"Path":"FL2VA","Type":"tree","Size":0},
+            {"Path":"FL2VA/a.bin","Type":"blob","Size":100},
+            {"Path":"b.bin","Type":"blob","Size":250}
+        ]}}"#;
+        assert_eq!(parse_total_bytes(SOURCE_MODELSCOPE, ms, &[]), Some(350));
+        assert_eq!(parse_total_bytes(SOURCE_MODELSCOPE, ms, &["*.bin".to_string()]), Some(350));
+        assert_eq!(parse_total_bytes(SOURCE_MODELSCOPE, "{bad", &[]), None);
     }
 
     #[test]

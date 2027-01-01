@@ -1,3 +1,6 @@
+use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> i64 {
@@ -5,6 +8,53 @@ pub fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 原子写文件：先写同目录临时文件并落盘，再直接 rename 覆盖目标（Windows 下 std rename 会原子替换已存在文件，
+/// 不先删目标，避免 remove + rename 之间的空窗期导致状态文件丢失）。
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let tmp = path.with_extension(match path.extension().and_then(|s| s.to_str()) {
+        Some(ext) if !ext.is_empty() => format!("{ext}.tmp"),
+        _ => "tmp".to_string(),
+    });
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("写入临时文件失败：{e}"))?;
+        f.write_all(bytes).map_err(|e| format!("写入临时文件失败：{e}"))?;
+        f.sync_all().map_err(|e| format!("刷新临时文件失败：{e}"))?;
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("替换目标文件失败：{err}"));
+    }
+    Ok(())
+}
+
+/// 备份损坏的状态文件（同目录 `.corrupt-<时间戳>.bak`），保留原内容供排查与手工恢复。
+pub fn backup_corrupt_file(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let backup = path.with_file_name(format!("{name}.corrupt-{stamp}.bak"));
+    fs::rename(path, &backup).ok().map(|_| backup)
+}
+
+/// 只读文件末尾最多 `max_bytes` 字节（用于结束下载时检测缺依赖，避免同步读入整份大日志）。
+pub fn read_file_tail(path: &Path, max_bytes: u64) -> String {
+    let Ok(mut f) = fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(max_bytes);
+    if start > 0 && f.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// Windows 下可读的文件大小：1024 进制逐级换算 B→KB→MB→GB→TB，保留一位小数。
@@ -274,6 +324,25 @@ mod tests {
     fn ansi_strip() {
         assert_eq!(strip_ansi("\u{1b}[32mok\u{1b}[0m"), "ok");
         assert_eq!(strip_ansi("plain"), "plain");
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_and_tail_reads_limit() {
+        let dir = std::env::temp_dir().join(format!("lx2v-util-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        write_atomic(&path, b"first").unwrap();
+        write_atomic(&path, b"second-longer").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second-longer");
+        assert_eq!(read_file_tail(&path, 6), "longer");
+        assert_eq!(read_file_tail(&path, 4096), "second-longer");
+        // 损坏文件备份后原文件被移走，备份内容保持不变
+        let corrupt = dir.join("bad.json");
+        fs::write(&corrupt, b"{oops").unwrap();
+        let backup = backup_corrupt_file(&corrupt).expect("backup path");
+        assert!(!corrupt.exists());
+        assert_eq!(fs::read(&backup).unwrap(), b"{oops");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

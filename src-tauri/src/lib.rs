@@ -96,6 +96,9 @@ fn save_config(cfg: Config, state: State<AppState>) -> Result<Config, String> {
     }
     // 2.9.2：下载并发上限修改后立即生效，并拉起等待中的排队任务
     state.runtime.set_download_concurrency(saved.ui.dl_concurrency);
+    // 2.9.2 追加修正：修改 Python / 引擎目录等配置后同步刷新续传上下文，避免排队 / 中断任务仍用旧环境。
+    let (py, _) = engine::resolve_python(&saved.env);
+    state.runtime.set_resume_ctx(py.to_string_lossy().to_string(), saved.env.lightx2v_dir.clone());
     let rt = state.runtime.clone();
     tauri::async_runtime::spawn(async move {
         rt.schedule_downloads().await;
@@ -171,13 +174,18 @@ async fn scan_env(env: EnvConfig) -> engine::EnvReport {
 }
 
 #[tauri::command(rename = "scanConfigs")]
-fn scan_configs(lightx2v_dir: String) -> Vec<engine::ConfigEntry> {
-    engine::scan_configs(&lightx2v_dir)
+async fn scan_configs(lightx2v_dir: String) -> Vec<engine::ConfigEntry> {
+    tauri::async_runtime::spawn_blocking(move || engine::scan_configs(&lightx2v_dir))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command(rename = "scanModels")]
-fn scan_models(models_dir: String) -> Vec<engine::ModelEntry> {
-    engine::scan_models(&models_dir)
+async fn scan_models(models_dir: String) -> Vec<engine::ModelEntry> {
+    // 2.9.2 追加修正：大模型目录递归统计放到阻塞线程池，避免卡住 WebView 主线程。
+    tauri::async_runtime::spawn_blocking(move || engine::scan_models(&models_dir))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command(rename = "pickFiles")]
@@ -245,14 +253,19 @@ async fn pick_save_file(
 }
 
 #[tauri::command(rename = "scanLoras")]
-fn scan_loras(models_dir: String) -> Vec<engine::LoraFileEntry> {
-    engine::scan_lora_files(&models_dir)
+async fn scan_loras(models_dir: String) -> Vec<engine::LoraFileEntry> {
+    tauri::async_runtime::spawn_blocking(move || engine::scan_lora_files(&models_dir))
+        .await
+        .unwrap_or_default()
 }
 
 /// 2.0 资产中心 · 作品：扫描输出目录一级媒体文件 + 侧车元数据（按修改时间倒序）。
 #[tauri::command(rename = "listWorks")]
-fn list_works(dirs: Vec<String>, limit: Option<usize>) -> Vec<works::WorkEntry> {
-    works::scan_works(&dirs, limit.unwrap_or(300).min(1000))
+async fn list_works(dirs: Vec<String>, limit: Option<usize>) -> Vec<works::WorkEntry> {
+    let limit = limit.unwrap_or(300).min(1000);
+    tauri::async_runtime::spawn_blocking(move || works::scan_works(&dirs, limit))
+        .await
+        .unwrap_or_default()
 }
 
 /// 2.0 资产中心 · 作品：删除白名单输出目录内的作品（含侧车 `.meta.json`）。
@@ -424,11 +437,30 @@ async fn start_download(
 
 #[tauri::command(rename = "previewDownloadSource")]
 async fn preview_download_source(
+    state: State<'_, AppState>,
     repo: String,
     ms_repo: Option<String>,
     include: Option<Vec<String>>,
 ) -> Result<dl_source::ResolvedSource, String> {
-    Ok(dl_source::resolve_source(&repo, ms_repo.as_deref().unwrap_or(""), &include.unwrap_or_default()).await)
+    let ms = ms_repo.unwrap_or_default();
+    let inc = include.unwrap_or_default();
+    let mut probe_ms = ms.as_str();
+    if dl_source::modelscope_eligible(&ms, &inc) {
+        let env = {
+            state
+                .config
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .env
+                .clone()
+        };
+        let (py, _) = engine::resolve_python(&env);
+        let py_str = py.to_string_lossy().to_string();
+        if py_str.trim().is_empty() || !runtime::python_has_modelscope(&py_str).await {
+            probe_ms = "";
+        }
+    }
+    Ok(dl_source::resolve_source(&repo, probe_ms, &inc).await)
 }
 
 /// 2.9.2：供前端复制下载命令时解析当前 venv 实际使用的新版 / 旧版 huggingface_hub CLI 模块。
@@ -826,12 +858,23 @@ pub fn run() {
             ));
             let boot_installer = installer.clone();
             tauri::async_runtime::spawn(async move {
-                runtime.restore_and_schedule().await;
                 if let Some(opts) = resume_install {
+                    // 2.9.2 追加修正：先恢复状态并继续安装，安装期间不自动拉起下载（避免 pip 改 venv 时下载进程同时运行）；
+                    // 等安装结束后再调度下载队列。
+                    runtime.restore_and_schedule(false).await;
                     log::app_log("install: 检测到上次退出时中断的安装任务，自动继续（已下载文件断点续传）");
                     if let Err(err) = boot_installer.start(boot_cfg, opts).await {
                         log::app_log(&format!("install: 自动继续失败 {}", err));
                     }
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        if !boot_installer.is_running().await {
+                            break;
+                        }
+                    }
+                    runtime.schedule_downloads().await;
+                } else {
+                    runtime.restore_and_schedule(true).await;
                 }
             });
             Ok(())
