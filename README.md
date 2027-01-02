@@ -4,7 +4,7 @@
   <img src="assets/logo.png" width="112" alt="LightX2V Studio logo" />
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.10.0-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
+[![Release](https://img.shields.io/badge/Release-v2.11.0-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-10B981)](#下载与运行)
 [![Engine](https://img.shields.io/badge/Engine-ModelTC%2FLightX2V-111827)](https://github.com/ModelTC/LightX2V)
 
@@ -12,15 +12,15 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 它既可以调用你本机已有的 LightX2V 环境，也可以在应用内一键下载引擎、创建独立 Python 虚拟环境并安装 PyTorch 与 LightX2V 依赖，所有内容都保存在应用自己的数据目录，不会修改系统 Python。
 
-> 当前版本：**2.10.0**（Windows x64）
+> 当前版本：**2.11.0**（Windows x64）
 
 ![极简模式 · 新手档](screenshots/01-minimal-beginner-light.png)
 
 ## 功能特性
 
 - **双界面模式**：极简模式面向少量、快速出片；工作台模式提供完整参数、任务队列、资产与引擎管理。
-- **丰富的生成任务**：支持 T2V、I2V、FLF2V、S2V、T2I、I2I 等基础任务，以及 MiniMax-H3 音视频、参考生成、视频超分等进阶任务。
-- **模型库**：可用模型清单不再写死进程序，统一维护在仓库 `models/index.json`（当前 28 个推荐模型），软件每次启动在线拉取（GitHub 优先，CNB 托底），也可在模型库页点击「刷新清单」手动更新；每项标注下载体积与建议预留空间。下载源统一在左侧「模型库分区 › 下载源」选择，支持「自动探测」（默认）、HuggingFace、hf-mirror、ModelScope。自动探测会在开始下载或复制命令时，根据模型是否有可用的 ModelScope 官方仓库（带 `include` 过滤条件时跳过）并并发检测各源连通延迟自动选择，全部不可达时回退 hf-mirror；实际下载源会锁定到任务并在队列中显示为「自动探测 → 实际源」，旧配置中默认的 hf-mirror 会一次性迁移为自动探测。支持多任务并行下载（「同时下载」1–6 个可调，超出自动排队），模型库页与运行日志页均提供下载任务队列，实时显示每个任务相对完整模型的整体百分比进度（以 HF `Fetching N files` / ModelScope `Downloading: n/N` 整仓汇总条为准，单文件进度不再让进度条回退，运行中只增不减，退出码 0 才到 100%）与当前文件 / 字节详情，支持暂停、取消排队、继续续传、重试、移除及退出后自动续传；HuggingFace / hf-mirror 下载启用 `--format human` 进度输出，ModelScope 展示其真实仓库名；点击「复制命令」时会按当前 Python 环境实际安装的 `huggingface_hub` 版本自动选择新版 / 旧版 CLI 模块（旧版 0.x 不带 `--format human`）。
+- **丰富的生成任务**：支持 T2V、I2V、FLF2V、S2V、T2I、I2I 等基础任务，以及 MiniMax-H3 / MAGI-2 音视频、参考生成、视频超分等进阶任务。
+- **模型库**：可用模型清单不再写死进程序，统一维护在仓库 `models/index.json`（当前 30 个推荐模型），软件每次启动在线拉取（GitHub 优先，CNB 托底），也可在模型库页点击「刷新清单」手动更新；每项标注下载体积与建议预留空间。下载源统一在左侧「模型库分区 › 下载源」选择，支持「自动探测」（默认）、HuggingFace、hf-mirror、ModelScope。自动探测会在开始下载或复制命令时，根据模型是否有可用的 ModelScope 官方仓库（带 `include` 过滤条件时跳过）并并发检测各源连通延迟自动选择，全部不可达时回退 hf-mirror；实际下载源会锁定到任务并在队列中显示为「自动探测 → 实际源」，旧配置中默认的 hf-mirror 会一次性迁移为自动探测。支持多任务并行下载（「同时下载」1–6 个可调，超出自动排队），模型库页与运行日志页均提供下载任务队列，实时显示每个任务相对完整模型的整体百分比进度（以 HF `Fetching N files` / ModelScope `Downloading: n/N` 整仓汇总条为准，单文件进度不再让进度条回退，运行中只增不减，退出码 0 才到 100%）与当前文件 / 字节详情，支持暂停、取消排队、继续续传、重试、移除及退出后自动续传；HuggingFace / hf-mirror 下载启用 `--format human` 进度输出，ModelScope 展示其真实仓库名；点击「复制命令」时会按当前 Python 环境实际安装的 `huggingface_hub` 版本自动选择新版 / 旧版 CLI 模块（旧版 0.x 不带 `--format human`）。
 - **在线预设目录**：Singularity V3 等引擎预设不再内嵌到 exe，统一放在仓库 `presets/` 目录并由 `presets/index.json` 清单索引（含文件大小与 SHA-256）；软件启动 / 刷新时在线拉取，校验通过后自动写入引擎 `configs/` 目标路径。GitHub 不可用、超时、慢速或校验失败时自动切换 CNB 托底；离线时保留上次有效缓存，首次离线无缓存则在界面提示重新拉取。
 - **独立运行环境**：应用内完成引擎下载、虚拟环境创建、PyTorch 与 LightX2V 依赖安装；支持 NVIDIA CUDA、Intel XPU、ROCm、CPU 等后端配置。
 - **精简 exe + 按需精简 Python**：主程序不内嵌 Python 运行时（约 4.8 MB，Release 使用 fat LTO 优化）；安装引擎且本机没有可用 Python 3.10–3.12 时，自动从 Releases 按需下载经过裁剪的 CPython 3.12.16 Windows x64 运行时（约 9.5 MB 压缩包），大小与 SHA-256 校验后解压到 `runtime\python`，支持 `curl -C -` 断点续传（GitHub 默认、CNB 备用、gh-proxy 兜底）。
@@ -75,9 +75,9 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 | Release 资产 | 大小 | 说明 |
 | --- | --- | --- |
-| `LightX2V.Studio.exe` | 4,836,352 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
-| `en.json.br` | 33,452 B | English 语言包 |
-| `zh-TW.json.br` | 28,977 B | 繁體中文语言包 |
+| `LightX2V.Studio.exe` | 4,838,912 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
+| `en.json.br` | 38,003 B | English 语言包 |
+| `zh-TW.json.br` | 32,451 B | 繁體中文语言包 |
 | `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（安装引擎时按需下载，已核实裁剪清单） |
 | `python312-runtime.json` | 1,631 B | 运行时归档构建清单 |
 | `SHA256SUMS.txt` | 440 B | 所有资产的 SHA-256 校验值 |
@@ -121,7 +121,7 @@ presets/minimax_h3_singularity_v3.json   # 预设文件本体
 `LightX2V.Studio.exe` 的 SHA-256：
 
 ```text
-000160142BF43C5055DFDC65AA117E22CB5A6F545F498A0F671810DB9E15B2DD
+BEEC4D5F59EC93CF7F36F46E7FB9A1C71020B9271DD0EB2B401BEDA2E0134E79
 ```
 
 ## 软件内自动更新

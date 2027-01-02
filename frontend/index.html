@@ -35,7 +35,7 @@
       </span>
       <b class="tb-name" data-i18n-skip>LightX2V Studio</b>
     </div>
-    <button id="tbAppVersion" class="tb-version" type="button" title="关于 LightX2V Studio">2.10.0</button>
+    <button id="tbAppVersion" class="tb-version" type="button" title="关于 LightX2V Studio">2.11.0</button>
     <div class="tb-drag" data-tauri-drag-region></div>
     <div class="tb-ctl" role="group" aria-label="窗口控制">
       <button id="winMinBtn" class="tb-btn" type="button" title="最小化" aria-label="最小化">
@@ -633,6 +633,7 @@
                       <input id="height" type="number" min="16" max="4096" step="16" aria-label="高">
                     </div>
                   </div>
+                  <div class="hint" id="magi2PreviewHint" hidden>MAGI-2-preview：固定约 10 秒并同步生成音频；Preview 100 步 + Refiner 5 步（目标尺寸与 preview_size 默认 512×896 不同时自动精修）。--refiner_steps / --preview_size / --guidance_scale / --enable_refiner 等可写在「附加 CLI 参数」；默认 1920×1088。</div>
                 </div>
 
                 <div id="imageDims" hidden>

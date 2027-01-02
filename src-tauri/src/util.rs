@@ -142,6 +142,12 @@ pub fn is_magi2_model(model_cls: &str) -> bool {
     matches!(model_cls.trim().to_ascii_lowercase().as_str(), "magi2" | "magi2-preview")
 }
 
+/// MAGI-2-preview（114B 预览版）：请求规格走 `--size 高 宽` + 预览 / 精修专用参数，
+/// 不接受官方 magi2 的 `--seconds` / `--aspect_ratio` / `--resolution` / `--fps` / `--reference_groups`。
+pub fn is_magi2_preview_model(model_cls: &str) -> bool {
+    model_cls.trim().eq_ignore_ascii_case("magi2-preview")
+}
+
 /// 2.4.0 上游仅接受 `--size`、不接受 `--aspect_ratio` 的图像模型。
 pub fn image_model_size_only(model_cls: &str) -> bool {
     matches!(

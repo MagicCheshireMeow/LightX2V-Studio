@@ -901,6 +901,8 @@ mod tests {
         assert!(version_gt("v2.8.0", "2.7.1"));
         assert!(version_gt("2.10.0", "2.9.9"));
         assert!(version_gt("v2.10.0", "2.9.2"));
+        assert!(version_gt("2.11.0", "2.10.0"));
+        assert!(version_gt("v2.11.0", "2.10.0"));
         assert!(!version_gt("2.8.0", "2.8.0"));
         assert!(!version_gt("2.7.1", "2.8.0"));
         assert!(version_gt("v2.8.1", "2.8"));

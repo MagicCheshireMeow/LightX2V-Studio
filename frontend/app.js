@@ -198,11 +198,16 @@
   const H3_VIDEO_MODEL_RE = /^minimax_h3(_animate|_replace|_subject_replace|_remake)?$/i;
   const H3_EDIT_MODEL_RE = /^minimax_h3_(animate|replace|subject_replace|remake)$/i;
   const MAGI2_MODEL_RE = /^magi2(-preview)?$/i;
+  // 官方 magi2（--seconds 等预设参数）与 magi2-preview（--size 高 宽 + 预览/精修参数，支持 negative_prompt）的请求规格不同
+  const MAGI2_OFFICIAL_RE = /^magi2$/i;
+  const MAGI2_PREVIEW_RE = /^magi2-preview$/i;
   const IMAGE_SIZE_ONLY_MODELS = ["moss_image", "ideogram", "hunyuan_image3"];
-  const MODEL_NO_NEGATIVE = ["minimax_h3_causal", "ideogram", "hunyuan_image3", "magi2", "magi2-preview", "ltx2_5", "flux2"];
+  const MODEL_NO_NEGATIVE = ["minimax_h3_causal", "ideogram", "hunyuan_image3", "magi2", "ltx2_5", "flux2"];
   function isH3VideoModel(cls) { return H3_VIDEO_MODEL_RE.test(String(cls || "").trim()); }
   function isH3EditModel(cls) { return H3_EDIT_MODEL_RE.test(String(cls || "").trim()); }
   function isMagi2Model(cls) { return MAGI2_MODEL_RE.test(String(cls || "").trim()); }
+  function isMagi2OfficialModel(cls) { return MAGI2_OFFICIAL_RE.test(String(cls || "").trim()); }
+  function isMagi2PreviewModel(cls) { return MAGI2_PREVIEW_RE.test(String(cls || "").trim()); }
   function isImageSizeOnlyModel(cls) { return IMAGE_SIZE_ONLY_MODELS.includes(String(cls || "").trim().toLowerCase()); }
   // H3 界面语义按任务 + 模型共同判定：i2av / t2av 同样属于 MAGI-2 / LTX-2，不能只看任务名
   function effectiveH3(task, cls) {
@@ -695,8 +700,9 @@
     f.refImagePaths = splitLines($("refImagePaths").value);
     f.refVideoPaths = splitLines($("refVideoPaths").value);
     f.refAudioPaths = splitLines($("refAudioPaths").value);
-    // resolution：MAGI-2 用 magiResolution 下拉（540p/720p），Qwen-Image-2.1 用 qwenResolution 整数输入
-    const magiForm = isMagi2Model(f.modelCls);
+    // resolution：官方 MAGI-2 用 magiResolution 下拉（540p/720p），Qwen-Image-2.1 用 qwenResolution 整数输入；
+    // magi2-preview 不传 --resolution / --progressive_resolution / --reference_groups（只传 --size 高 宽）
+    const magiForm = isMagi2OfficialModel(f.modelCls);
     const h3ImageForm = /^minimax_h3_image$/i.test(String(f.modelCls || "").trim());
     f.resolution = magiForm
       ? (($("magiResolution") && $("magiResolution").value) || "720p")
@@ -1079,6 +1085,8 @@
     if (currentPage === "assets") renderAssetModels();
   }
 
+  let LAST_MODEL_CLS_FOR_DIMS = null;
+
   function applyTaskVisibility() {
     const task = ($("task").value || "").trim();
     const clsRaw = ($("modelCls").value || "").trim();
@@ -1087,6 +1095,8 @@
     const isH3 = effectiveH3(task, clsRaw);
     const isH3Edit = isH3 && isH3EditModel(clsRaw);
     const isMagi2 = isMagi2Model(clsRaw);
+    const isMagi2Official = isMagi2OfficialModel(clsRaw);
+    const isMagi2Preview = isMagi2PreviewModel(clsRaw);
     const isSr = task === "sr";
     const isRef = task === "ref2av";
     const isMultiEdit = task === "i2i" || task === "ti2i";
@@ -1096,23 +1106,41 @@
     const aspectImage = isImage && !sizeOnly && !noAspectImage;
     const normalVideo = !isImage && !isSr && !isMagi2;
 
+    // 在 magi2-preview 与其他模型之间切换时，自动在 1920×1088（Preview 默认画幅）与常见默认 832×480 之间切换输出尺寸
+    if (LAST_MODEL_CLS_FOR_DIMS !== cls) {
+      const wasPreview = LAST_MODEL_CLS_FOR_DIMS === "magi2-preview";
+      const wNow = ($("width").value || "").trim();
+      const hNow = ($("height").value || "").trim();
+      if (isMagi2Preview && !wasPreview && ((wNow === "832" && hNow === "480") || (wNow === "960" && hNow === "544"))) {
+        $("width").value = "1920";
+        $("height").value = "1088";
+        syncSizePreset();
+      } else if (!isMagi2Preview && wasPreview && wNow === "1920" && hNow === "1088") {
+        $("width").value = "832";
+        $("height").value = "480";
+        syncSizePreset();
+      }
+      LAST_MODEL_CLS_FOR_DIMS = cls;
+    }
+
     // 尺寸 / 画幅区域（2.4.0 上游不同模型接受的参数不同）
     $("videoDims").hidden = !normalVideo;
-    $("pixelDims").hidden = !(normalVideo || sizeOnly);
-    // size-only 图像模型在极简新手档下也必须显示输出像素（否则无法调整 --size）
+    $("pixelDims").hidden = !(normalVideo || sizeOnly || isMagi2Preview);
+    // size-only 图像模型与 MAGI-2-preview 在极简新手档下也必须显示输出像素（否则无法调整 --size）
     if ($("pixelDims")) {
-      if (sizeOnly) $("pixelDims").removeAttribute("data-min-only");
+      if (sizeOnly || isMagi2Preview) $("pixelDims").removeAttribute("data-min-only");
       else $("pixelDims").setAttribute("data-min-only", "pro");
     }
-    $("imageDims").hidden = !(isImage || isMagi2);
-    $("ratioField").hidden = !(aspectImage || isMagi2);
+    $("imageDims").hidden = !(isImage || isMagi2Official);
+    $("ratioField").hidden = !(aspectImage || isMagi2Official);
     const qImageField = $("imageQualityField");
     if (qImageField) qImageField.hidden = !(isImage && cls === "minimax_h3_image");
     const qResField = $("qwenResolutionField");
     if (qResField) qResField.hidden = !(isImage && cls === "qwen_image_21");
-    if ($("magi2Dims")) $("magi2Dims").hidden = !isMagi2;
+    if ($("magi2Dims")) $("magi2Dims").hidden = !isMagi2Official;
+    if ($("magi2PreviewHint")) $("magi2PreviewHint").hidden = !isMagi2Preview;
     if ($("srDims")) $("srDims").hidden = !isSr;
-    if (isMagi2 && $("magiResolution") && !/^(540p|720p)$/.test($("magiResolution").value)) $("magiResolution").value = "720p";
+    if (isMagi2Official && $("magiResolution") && !/^(540p|720p)$/.test($("magiResolution").value)) $("magiResolution").value = "720p";
 
     // 输入素材
     const needsImage = ["i2v", "i2i", "ti2i", "flf2v", "s2v", "rs2v", "i2av", "fl2av", "refa2v", "refa2av"].includes(task) || isSr;
@@ -1155,7 +1183,9 @@
       ? "宽 × 高（MiniMax-H3 需为 32 的倍数，16~4096）"
       : sizeOnly
         ? "输出宽 × 高（16 的倍数，16~8192；Ideogram 为 256~8192）"
-        : "宽 × 高（16 的倍数，16~4096）";
+        : isMagi2Preview
+          ? "输出宽 × 高（16 的倍数，16~4096；MAGI-2-preview 默认 1920×1088，--size 按 高 宽 传入）"
+          : "宽 × 高（16 的倍数，16~4096）";
     $("width").step = isH3 ? "32" : "16";
     $("height").step = isH3 ? "32" : "16";
     $("width").min = sizeOnly && cls === "ideogram" ? "256" : sizeOnly ? "16" : "16";
@@ -1325,8 +1355,8 @@
     let list = [];
     if (task === "t2av" || task === "i2av") {
       if (isMagi2) {
-        list = lc === "magi2-preview"
-          ? ["configs/magi2_preview/magi2_preview_8gpu.json", "configs/magi2_preview/5090/magi2_preview_5090_8gpu_bf16.json"]
+        list = isMagi2PreviewModel(lc)
+          ? ["configs/magi2_preview/magi2_preview_8gpu_cfg2_sp4_ep4.json"]
           : ["configs/magi2/5090/magi2_5090_8gpu_sp8_ep8_bf16.json", "configs/magi2/magi2_8gpu_sp8_ep8.json"];
       } else if (lc === "ltx2_5") {
         list = ["configs/ltx2/ltx2_5_distilled.json"];
@@ -2445,7 +2475,7 @@
     box.innerHTML = MODEL_CATALOG.map((item, idx) => {
       const repo = catalogRepo(item);
       const sizeBadge = `<div class="cat-size-line">
-          <span class="cat-size" title="按 HuggingFace 官方仓库 2026-12-30 的文件体积汇总">下载约 ${esc(fmtGb(item.sizeGb))} GB</span>
+          <span class="cat-size" title="按 HuggingFace 官方仓库 2027-01-02 的文件体积汇总">下载约 ${esc(fmtGb(item.sizeGb))} GB</span>
           <span class="cat-reserve">建议预留 ≥ ${esc(item.reserveGb)} GB</span>
           ${item.sizeNote ? `<span class="cat-size-note">${esc(item.sizeNote)}</span>` : ""}
         </div>`;

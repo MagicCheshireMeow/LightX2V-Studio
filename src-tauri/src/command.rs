@@ -150,7 +150,9 @@ fn short_hash(text: &str) -> String {
 /// * 经典 CLI（旧版 infer.py）不接受 `--size/--num_frames`：若配置文件包含
 ///   `target_width / target_height / target_video_length / num_frames` 字段，则将界面参数写入
 ///   数据目录下的覆盖副本（不改动原始 config_json）。
-/// * 任何模式下 `infer_steps > 0` 都会按同样方式覆盖 `infer_steps`（若配置中存在该字段）。
+/// * 任何模式下 `infer_steps > 0` 都会按同样方式覆盖 `infer_steps`（若配置中存在该字段）；
+///   新版 CLI 模型（如 magi2 / magi2-preview）的步数默认值在 `request_defaults.infer_steps`，
+///   顶层写同名键会被上游 `merge_config` 判为非法，因此改为覆盖 `request_defaults.infer_steps`。
 /// * 任何模式下只要添加了 LoRA（或指定了 lora_mode），就写入覆盖副本的
 ///   `lora_configs[]` / `lora_mode`（新版 CLI 不接受 `--lora_path`，统一走配置）。
 /// * MiniMax-H3 的尺寸 / 帧数在新版 CLI 中由 `--size / --num_frames` 传递，不做经典覆盖。
@@ -233,6 +235,15 @@ fn prepare_effective_config(
         if obj.contains_key("infer_steps") {
             obj.insert("infer_steps".to_string(), Value::from(req.infer_steps));
             changes.push(format!("infer_steps={}", req.infer_steps));
+        } else if let Some(defaults) = obj.get_mut("request_defaults").and_then(|v| v.as_object_mut()) {
+            // 新版 CLI 模型（registry / request_spec）的请求默认值在 request_defaults；
+            // 顶层写 infer_steps 会被上游 merge_config 判为 "Configure request fields under request_defaults"。
+            if defaults.contains_key("infer_steps") {
+                defaults.insert("infer_steps".to_string(), Value::from(req.infer_steps));
+                changes.push(format!("request_defaults.infer_steps={}", req.infer_steps));
+            } else {
+                warnings.push("当前配置不含 infer_steps 字段：无法覆盖推理步数".to_string());
+            }
         } else {
             warnings.push("当前配置不含 infer_steps 字段：无法覆盖推理步数".to_string());
         }
@@ -333,6 +344,9 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
     // 2.4.0 起 i2av / t2av 也属于 MAGI-2 / LTX-2，不能仅凭任务名误判为 MiniMax-H3。
     let h3 = if !model_lc.is_empty() { h3_model } else { h3_task };
     let magi2_model = util::is_magi2_model(&model_lc);
+    // 官方 magi2（--seconds 等预设）与 magi2-preview（--size 高 宽 + 预览/精修参数）的请求规格不同
+    let magi2_preview = util::is_magi2_preview_model(&model_lc);
+    let magi2_official = magi2_model && !magi2_preview;
     let h3_causal_model = model_lc == "minimax_h3_causal";
     let h3_image_model = model_lc == "minimax_h3_image";
     let sr_task = util::is_sr_task(&task);
@@ -546,7 +560,7 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
 
     // 尺寸 / 帧数 / 2.4.0 新模型请求参数校验
     if is_video {
-        if magi2_model {
+        if magi2_official {
             // MAGI-2 的时长 / 分辨率 / 帧率 / 画幅为独立请求参数（不经 --size / --num_frames）
             let sec = req.seconds.trim();
             if !sec.is_empty() {
@@ -582,6 +596,8 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
             if req.width < 16 || req.width > 4096 || req.width % dim_step != 0 {
                 if h3 {
                     r.errors.push(format!("宽度 width={} 非法：MiniMax-H3 需为 32 的倍数且在 16~4096 之间", req.width));
+                } else if magi2_preview {
+                    r.errors.push(format!("宽度 width={} 非法：MAGI-2-preview 输出尺寸需为 16 的倍数且在 16~4096 之间", req.width));
                 } else {
                     r.errors.push(format!("宽度 width={} 非法：需为 16 的倍数且在 16~4096 之间", req.width));
                 }
@@ -589,11 +605,15 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
             if req.height < 16 || req.height > 4096 || req.height % dim_step != 0 {
                 if h3 {
                     r.errors.push(format!("高度 height={} 非法：MiniMax-H3 需为 32 的倍数且在 16~4096 之间", req.height));
+                } else if magi2_preview {
+                    r.errors.push(format!("高度 height={} 非法：MAGI-2-preview 输出尺寸需为 16 的倍数且在 16~4096 之间", req.height));
                 } else {
                     r.errors.push(format!("高度 height={} 非法：需为 16 的倍数且在 16~4096 之间", req.height));
                 }
             }
-            if h3 && !h3_edit_model {
+            if magi2_preview {
+                // MAGI-2-preview 片段时长固定（约 10 秒，帧数由模型决定），不接受 --num_frames：不校验帧数
+            } else if h3 && !h3_edit_model {
                 if req.num_frames < 22 || req.num_frames > 362 {
                     r.errors.push(format!("帧数 num_frames={} 非法：MiniMax-H3 需在 22~362 之间（17n+5，如 124 / 141）", req.num_frames));
                 } else if (req.num_frames - 5) % 17 != 0 {
@@ -675,11 +695,11 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
             }
         }
     }
-    if !req.reference_groups.trim().is_empty() && !magi2_model {
-        r.warnings.push("reference_groups 仅 MAGI-2 系列使用，当前模型可能忽略该参数".to_string());
+    if !req.reference_groups.trim().is_empty() && !magi2_official {
+        r.warnings.push("reference_groups 仅 MAGI-2（magi2）使用，当前模型可能忽略该参数".to_string());
     }
-    if req.progressive_resolution && !magi2_model {
-        r.warnings.push("progressive_resolution（变分辨率）仅 MAGI-2 系列使用，当前模型已忽略".to_string());
+    if req.progressive_resolution && !magi2_official {
+        r.warnings.push("progressive_resolution（变分辨率）仅 MAGI-2（magi2）使用，当前模型已忽略".to_string());
     }
     if !req.image_quality.trim().is_empty() && model_lc != "minimax_h3_image" {
         r.warnings.push("输出质量 quality 仅 MiniMax-H3-Image 使用，当前模型已忽略".to_string());
@@ -693,7 +713,7 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
 
     // 负向提示词支持情况（上游 pydantic 请求模型 extra=forbid，不支持时必须不传）
     let supports_negative = !(h3
-        || magi2_model
+        || magi2_official
         || h3_causal_model
         || model_lc == "ideogram"
         || model_lc == "hunyuan_image3"
@@ -917,7 +937,7 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
                 push_opt(&mut args, "--sr_ratio", sr_ratio);
             }
         } else if is_video {
-            if magi2_model {
+            if magi2_official {
                 // MAGI-2 使用独立的时长 / 画幅 / 分辨率预设 / 帧率参数，不传 --size / --num_frames
                 if !req.seconds.trim().is_empty() {
                     push_opt(&mut args, "--seconds", req.seconds.trim().to_string());
@@ -937,6 +957,13 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
                 }
                 if !req.reference_groups.trim().is_empty() {
                     push_opt(&mut args, "--reference_groups", req.reference_groups.trim().to_string());
+                }
+            } else if magi2_preview {
+                // MAGI-2-preview：输出尺寸走 --size 高 宽；片段时长固定约 10 秒，不传 --num_frames / --seconds 等预设参数
+                if req.height >= 16 && req.width >= 16 && req.height <= u32::MAX as i64 && req.width <= u32::MAX as i64 {
+                    args.push("--size".to_string());
+                    args.push(req.height.to_string());
+                    args.push(req.width.to_string());
                 }
             } else {
                 if req.height >= 0 && req.width >= 0 && req.height <= u32::MAX as i64 && req.width <= u32::MAX as i64 {
@@ -1067,13 +1094,19 @@ pub fn build(req: &GenerationRequest, data_dir: &Path) -> BuildResult {
     if cli_mode == "modern" && is_video && !magi2_model && !sr_task && req.infer_steps == 0 {
         r.notes.push("新版 CLI：尺寸与帧数通过 --size / --num_frames 传给推理进程".to_string());
     }
-    if cli_mode == "modern" && is_video && magi2_model {
+    if cli_mode == "modern" && is_video && magi2_official {
         r.notes.push(format!(
             "MAGI-2：时长 {} 秒 / 画幅 {} / 分辨率 {} / 帧率 {}（--seconds / --aspect_ratio / --resolution / --fps，不使用 --size / --num_frames）",
             if req.seconds.trim().is_empty() { "默认" } else { req.seconds.trim() },
             if req.aspect_ratio.trim().is_empty() { "默认" } else { req.aspect_ratio.trim() },
             if req.resolution.trim().is_empty() { "默认 720p" } else { req.resolution.trim() },
             if req.fps.trim().is_empty() { "默认 25" } else { req.fps.trim() },
+        ));
+    }
+    if cli_mode == "modern" && is_video && magi2_preview {
+        r.notes.push(format!(
+            "MAGI-2-preview：输出尺寸 {}×{}（--size {} {}，单位像素：高 宽，配置默认高 1088 × 宽 1920）；片段固定约 10 秒并同步生成音频，Preview 100 步 + Refiner 5 步（可用附加 CLI 参数 --refiner_steps / --preview_size / --guidance_scale / --enable_refiner 覆盖）",
+            req.width, req.height, req.height, req.width
         ));
     }
     if cli_mode == "modern" && is_image && util::image_model_size_only(&model_lc) {
@@ -1666,6 +1699,117 @@ mod tests {
         assert!(all.contains("resolution"), "{}", all);
         assert!(all.contains("aspect_ratio"), "{}", all);
         assert!(all.contains("reference_groups"), "{}", all);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn magi2_preview_uses_size_and_negative_without_seconds_or_frames() {
+        let (root, mut req) = setup_fixture();
+        req.cli_mode = "modern".into();
+        use_model(
+            &root,
+            &mut req,
+            "magi2-preview",
+            "t2av",
+            "configs/magi2_preview/magi2_preview_8gpu_cfg2_sp4_ep4.json",
+            r#"{"request_defaults":{"infer_steps":100,"refiner_steps":5}}"#,
+        );
+        req.prompt = "A cat plays the piano on a rainy night.".into();
+        req.negative_prompt = "blurry".into();
+        req.width = 1920;
+        req.height = 1088;
+        req.num_frames = 13; // Preview 不接受 --num_frames：不校验、不警告
+        // 官方 magi2 的预设参数对 Preview 无效：不应传递，只给出忽略警告
+        req.seconds = "10.0".into();
+        req.aspect_ratio = "16:9".into();
+        req.resolution = "720p".into();
+        req.fps = "25".into();
+        req.progressive_resolution = true;
+        req.reference_groups = r#"[{"image_path":"a.png"}]"#.into();
+        let res = build(&req, &root.join("data"));
+        assert!(res.ok, "errors: {:?}", res.errors);
+        let args = res.args.clone();
+        let joined = args.join(" ");
+        assert!(joined.contains("--model_cls magi2-preview"), "{}", joined);
+        assert!(joined.contains("--size 1088 1920"), "{}", joined);
+        assert!(joined.contains("--negative_prompt blurry"), "{}", joined);
+        assert!(!joined.contains("--num_frames"), "{}", joined);
+        assert!(!joined.contains("--seconds"), "{}", joined);
+        assert!(!joined.contains("--aspect_ratio"), "{}", joined);
+        assert!(!joined.contains("--resolution"), "{}", joined);
+        assert!(!joined.contains("--fps"), "{}", joined);
+        assert!(!args.iter().any(|a| a == "--progressive_resolution"), "{:?}", args);
+        assert!(!joined.contains("--reference_groups"), "{}", joined);
+        assert!(!joined.contains("--model-variant"), "{}", joined);
+        assert!(res.warnings.iter().any(|w| w.contains("reference_groups")), "{:?}", res.warnings);
+        assert!(res.warnings.iter().any(|w| w.contains("progressive_resolution")), "{:?}", res.warnings);
+        assert!(!res.warnings.iter().any(|w| w.contains("negative_prompt")), "{:?}", res.warnings);
+        assert!(!res.warnings.iter().any(|w| w.contains("4n+1")), "{:?}", res.warnings);
+        assert!(res.notes.iter().any(|n| n.contains("MAGI-2-preview") && n.contains("--size 1088 1920")), "{:?}", res.notes);
+
+        // 输出尺寸仍需为 16 的倍数且在 16~4096 之间
+        req.width = 900;
+        let bad = build(&req, &root.join("data"));
+        assert!(!bad.ok);
+        assert!(bad.errors.iter().any(|e| e.contains("MAGI-2-preview 输出尺寸")), "{:?}", bad.errors);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn magi2_preview_i2av_passes_first_frame_image() {
+        let (root, mut req) = setup_fixture();
+        req.cli_mode = "modern".into();
+        use_model(
+            &root,
+            &mut req,
+            "magi2-preview",
+            "i2av",
+            "configs/magi2_preview/magi2_preview_8gpu_cfg2_sp4_ep4.json",
+            r#"{"request_defaults":{"infer_steps":100}}"#,
+        );
+        req.prompt = "She turns toward the camera.".into();
+        req.width = 896;
+        req.height = 512;
+        let img = root.join("first.png");
+        fs::write(&img, b"png").unwrap();
+        req.image_path = img.to_string_lossy().to_string();
+        let res = build(&req, &root.join("data"));
+        assert!(res.ok, "errors: {:?}", res.errors);
+        let joined = res.args.join(" ");
+        assert!(joined.contains("--task i2av"), "{}", joined);
+        assert!(joined.contains("--image_path"), "{}", joined);
+        assert!(joined.contains("--size 512 896"), "{}", joined);
+        assert!(!joined.contains("--num_frames") && !joined.contains("--model-variant"), "{}", joined);
+        assert!(!res.warnings.iter().any(|w| w.contains("MiniMax-H3")), "{:?}", res.warnings);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn magi2_preview_infer_steps_overrides_request_defaults() {
+        let (root, mut req) = setup_fixture();
+        req.cli_mode = "modern".into();
+        use_model(
+            &root,
+            &mut req,
+            "magi2-preview",
+            "t2av",
+            "configs/magi2_preview/magi2_preview_8gpu_cfg2_sp4_ep4.json",
+            r#"{"request_defaults":{"infer_steps":100,"refiner_steps":5}}"#,
+        );
+        req.prompt = "test".into();
+        req.infer_steps = 8;
+        let res = build(&req, &root.join("data"));
+        assert!(res.ok, "errors: {:?}", res.errors);
+        assert!(res.notes.iter().any(|n| n.contains("request_defaults.infer_steps=8")), "{:?}", res.notes);
+        assert!(!res.warnings.iter().any(|w| w.contains("无法覆盖推理步数")), "{:?}", res.warnings);
+        let idx = res.args.iter().position(|a| a == "--config_json").expect("--config_json");
+        let cfg = Path::new(&res.args[idx + 1]);
+        assert_ne!(cfg.to_path_buf(), root.join("LightX2V").join("configs/magi2_preview/magi2_preview_8gpu_cfg2_sp4_ep4.json"));
+        let text = fs::read_to_string(cfg).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["request_defaults"]["infer_steps"], 8, "{}", text);
+        assert_eq!(v["request_defaults"]["refiner_steps"], 5, "{}", text);
+        assert!(v.get("infer_steps").is_none(), "{}", text);
         let _ = fs::remove_dir_all(&root);
     }
 

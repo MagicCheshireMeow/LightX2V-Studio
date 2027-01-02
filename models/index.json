@@ -64,13 +64,35 @@
     {
       "name": "MAGI-2",
       "hf": "sand-ai/MAGI-2",
-      "ms": null,
+      "ms": "sand-ai/MAGI-2",
       "folder": "MAGI-2",
       "tag": "T2AV/I2AV · 新",
       "tagClass": "h3",
       "sizeGb": 898.81,
       "reserveGb": 990,
-      "note": "2026-12-29 上游 day-0 支持（model_cls=magi2）：同步音视频生成；--seconds / --aspect_ratio / --resolution / --fps / --reference_groups；官方预设面向 8×H100 / 8×RTX 5090 等多卡平台"
+      "note": "482B MoE 音视频生成（model_cls=magi2，约 27B 激活，2026-12-29 上游 day-0 支持）：同步音视频生成；--seconds / --aspect_ratio / --resolution / --fps / --reference_groups；本仓库仅为 BF16 DiT，还需 Qwen3.5-27B 等组件（推荐直接用 MAGI-2-FP8）；官方预设面向 8×H100 / 8×RTX 5090"
+    },
+    {
+      "name": "MAGI-2-FP8",
+      "hf": "lightx2v/MAGI-2-FP8",
+      "ms": "lightx2v/MAGI-2-FP8",
+      "folder": "MAGI-2-FP8",
+      "tag": "T2AV/I2AV · FP8",
+      "tagClass": "h3",
+      "sizeGb": 485.18,
+      "reserveGb": 535,
+      "note": "2026-12-31 官方 FP8 量化版（model_cls=magi2）：FP8 E4M3 量化 DiT 与 Qwen3.5-27B 文本编码器，VAE 保留原精度；单仓库自带 base / text_encoder / vae / turbo_vae / ear_vae 完整目录，下载后直接作为 --model_path（LightX2V 自动识别 FP8）；约 521 GB，比 BF16 小 49%；仍需 8 卡平台"
+    },
+    {
+      "name": "MAGI-2-preview",
+      "hf": "sand-ai/MAGI-2-preview",
+      "ms": "sand-ai/MAGI-2-preview",
+      "folder": "MAGI-2-preview",
+      "tag": "T2AV/I2AV · Preview",
+      "tagClass": "h3",
+      "sizeGb": 285.66,
+      "reserveGb": 315,
+      "note": "MAGI-2 系列 114B 预览版（model_cls=magi2-preview，每 token 激活 6B）：两阶段生成 10 秒带同步音频的 1080p 视频（preview 512×896 100 步 + refiner 5 步）；单仓库自带 preview / refiner / text_encoder / vae / turbo_vae / stable-audio-open-1.0 全组件；官方仅 8×Hopper 配置（magi2_preview_8gpu_cfg2_sp4_ep4.json）"
     },
     {
       "name": "MOSS-Image-SFT",
