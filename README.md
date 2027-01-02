@@ -4,7 +4,7 @@
   <img src="assets/logo.png" width="112" alt="LightX2V Studio logo" />
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.9.2-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
+[![Release](https://img.shields.io/badge/Release-v2.10.0-2563EB)](https://github.com/MagicCheshireMeow/LightX2V-Studio/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-10B981)](#下载与运行)
 [![Engine](https://img.shields.io/badge/Engine-ModelTC%2FLightX2V-111827)](https://github.com/ModelTC/LightX2V)
 
@@ -12,7 +12,7 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 它既可以调用你本机已有的 LightX2V 环境，也可以在应用内一键下载引擎、创建独立 Python 虚拟环境并安装 PyTorch 与 LightX2V 依赖，所有内容都保存在应用自己的数据目录，不会修改系统 Python。
 
-> 当前版本：**2.9.2**（Windows x64）
+> 当前版本：**2.10.0**（Windows x64）
 
 ![极简模式 · 新手档](screenshots/01-minimal-beginner-light.png)
 
@@ -121,7 +121,7 @@ presets/minimax_h3_singularity_v3.json   # 预设文件本体
 `LightX2V.Studio.exe` 的 SHA-256：
 
 ```text
-5B272456C514D81E741AB79A53ED3697B3F6561C1FDB6B08AB942AD21401441F
+000160142BF43C5055DFDC65AA117E22CB5A6F545F498A0F671810DB9E15B2DD
 ```
 
 ## 软件内自动更新
