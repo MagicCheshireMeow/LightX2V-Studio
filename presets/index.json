@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "updatedAt": "2027-01-02",
+  "presets": [
+    {
+      "id": "minimax_h3_singularity_v3",
+      "name": "MiniMax-H3 Singularity V3（Ref2AV）",
+      "description": "MiniMax-H3 Singularity V3 社区微调权重的 29 步 ref2av 引擎预设（model_cls=minimax_h3、hybrid_checkpoint=editing/Minimax-h3_Singularity_ref2va_v3_bf16.safetensors、use_adaln_cache=true）。",
+      "file": "minimax_h3_singularity_v3.json",
+      "target": "configs/minimax_h3/minimax_h3_singularity_v3.json",
+      "size": 715,
+      "sha256": "2d7796d706b680c15b370b5146e100099969c41cff29a642ece4562e13a67d92"
+    }
+  ]
+}
