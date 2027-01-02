@@ -365,10 +365,10 @@ fn builtin_skills() -> Vec<SkillCreatePayload> {
             name: "minimax-h3-singularity-v3".into(),
             title: "MiniMax-H3 Singularity V3（Ref2AV）".into(),
             description: "社区微调权重 DataifyResearch/Minimax-h3_Singularity_V3：仅 ref2av、29 步、无 LoRA；模型库下载 BF16 后可一键转换并生成 AdaLN 缓存。".into(),
-            version: "1.1.0".into(),
+            version: "1.1.1".into(),
             author: "LightX2V Studio".into(),
             tags: vec!["minimax-h3".into(), "singularity-v3".into(), "ref2av".into(), "社区权重".into()],
-            body: "# MiniMax-H3 Singularity V3（Ref2AV）\n\nDataifyResearch 在 MiniMax-H3 基础上微调并融合 ref2va / fl2va 权重得到的社区模型（重点强化动作、电影感画质、多参考与音频参考），**只支持参考生音视频 `ref2av`**。LightX2V `main` 已内置对应 29 步预设 `configs/minimax_h3/minimax_h3_singularity_v3.json`（`model_variant=ref2av`、`infer_steps=29`、`premerged_loras=[]`、`use_adaln_cache=true`）。\n\n## 文件怎么放（重要）\n\n1. **先准备原生 MiniMax-H3 目录**：模型库下载 `MiniMax-H3`（`MiniMaxAI/MiniMax-H3`），把它的目录（含 `transformer_ref/`、`vae`、文本编码器等）作为 `model_path`；Singularity V3 只替换 Ref2AV 的 DiT 权重，其余组件仍来自原生 H3 目录。\n2. **只下载 BF16 权重**：模型库点 `MiniMax-H3 Singularity V3 (Ref2AV)` 的「开始下载 / 复制命令」，命令已带 `--include \"Minimax-h3_Singularity_ref2va_v3_bf16.safetensors\"`，只把这一个 66.3 GB 文件下载到 `<原生 H3 目录>\\editing\\`（仓库里另有 int8 34 GB / pruned_int8 21 GB，是 ComfyUI 用的，LightX2V 预设不用；仓库总计约 121 GB，不要整仓拉取）。\n3. **一键转换并生成缓存（推荐，v1.2.0+）**：下载完成后回到「模型库」顶部「Singularity V3 一键准备」，点击「转换并生成缓存」。软件会自动把 BF16 转换为 LightX2V 原生格式（`editing/singularity_v3_bf16.safetensors`，metadata 带 `original=Minimax-h3_Singularity_ref2va_v3_bf16.safetensors` 与 `lora=[]`）、调用 `tools/cache_minimax_h3_adaln` 生成配套 AdaLN 缓存（`<原生 H3 目录>/adaln/`），完成后自动套用本技能预设，可直接生成；缓存按权重文件的绝对路径、大小、修改时间匹配，换权重后需重新转换。\n4. **手动方式（旧版/排障）**：若当前 LightX2V 引擎缺少 `minimax_h3_singularity_v3.json` 或缓存工具，请在「引擎与运行环境」更新引擎；也可手动用 `configs/minimax_h3/minimax_h3_singularity_v3.json` 跑 `tools/cache_minimax_h3_adaln/run_cache_minimax_h3_adaln.sh`（直接从 HuggingFace 下的原始单文件不能直接当 `dit_original_ckpt` 用）。\n\n## 怎么跑\n\n1. 套用本技能：任务 `ref2av`、`model_cls=minimax_h3`、`model-variant=ref2av`、`config_json=configs/minimax_h3/minimax_h3_singularity_v3.json`、960×544、124 帧、29 步（由预设控制，界面「推理步数」保持 0 即不覆盖）。\n2. 把 `model_path` 选为**原生 MiniMax-H3 目录**（里面同时有 `editing/singularity_v3_bf16.safetensors` 与 `adaln/`）。\n3. 在「输入素材」填入参考图片 / 参考视频 / 参考音频（每行一个；提示词用 `<Picture 1>`、`<Video 1>`、`<Audio 1>` 指代），至少一类；提示词建议直写风格（写实 / 东亚写实 / 3D CG / 电影 CG），一镜到底写连续动作与运镜，多镜头按时间顺序分镜写。\n4. 检查命令预览后开始生成。无需、也不要再往「LoRA 加速与风格」加 LoRA（预设 `premerged_loras=[]`，加载 LoRA 会被 LightX2V 拒绝）。\n\n## 限制\n\n- 仅 `ref2av`（参考生音视频），t2av / i2av / l2av / fl2av 请换回 MiniMax-H3 原生权重与预设。\n- 需要新版 LightX2V（含 `minimax_h3_singularity_v3.json` 与 prepared weights 校验逻辑），经典 CLI 不支持。\n- 权重许可：MiniMax-H3 社区许可协议（见原仓库 LICENSE / NOTICE），使用前请阅读；B站/YouTube 等展示请遵守作者说明。\n".to_string(),
+            body: "# MiniMax-H3 Singularity V3（Ref2AV）\n\nDataifyResearch 在 MiniMax-H3 基础上微调并融合 ref2va / fl2va 权重得到的社区模型（重点强化动作、电影感画质、多参考与音频参考），**只支持参考生音视频 `ref2av`**。软件内置对应的 29 步预设 `configs/minimax_h3/minimax_h3_singularity_v3.json`（`model_variant=ref2av`、`infer_steps=29`、`premerged_loras=[]`、`use_adaln_cache=true`），检测到引擎目录时会自动写入（上游 LightX2V `main` 尚未收录该文件，无需反复更新引擎）。\n\n## 文件怎么放（重要）\n\n1. **先准备原生 MiniMax-H3 目录**：模型库下载 `MiniMax-H3`（`MiniMaxAI/MiniMax-H3`），把它的目录（含 `transformer_ref/`、`vae`、文本编码器等）作为 `model_path`；Singularity V3 只替换 Ref2AV 的 DiT 权重，其余组件仍来自原生 H3 目录。\n2. **只下载 BF16 权重**：模型库点 `MiniMax-H3 Singularity V3 (Ref2AV)` 的「开始下载 / 复制命令」，命令已带 `--include \"Minimax-h3_Singularity_ref2va_v3_bf16.safetensors\"`，只把这一个 66.3 GB 文件下载到 `<原生 H3 目录>\\editing\\`（仓库里另有 int8 34 GB / pruned_int8 21 GB，是 ComfyUI 用的，LightX2V 预设不用；仓库总计约 121 GB，不要整仓拉取）。\n3. **一键转换并生成缓存（推荐，v1.2.0+）**：下载完成后回到「模型库」顶部「Singularity V3 一键准备」，点击「转换并生成缓存」。软件会自动把 BF16 转换为 LightX2V 原生格式（`editing/singularity_v3_bf16.safetensors`，metadata 带 `original=Minimax-h3_Singularity_ref2va_v3_bf16.safetensors` 与 `lora=[]`）、调用 `tools/cache_minimax_h3_adaln` 生成配套 AdaLN 缓存（`<原生 H3 目录>/adaln/`），完成后自动套用本技能预设，可直接生成；缓存按权重文件的绝对路径、大小、修改时间匹配，换权重后需重新转换。\n4. **手动方式（旧版/排障）**：`minimax_h3_singularity_v3.json` 由软件自动写入引擎目录，若写入失败请确认 LightX2V 目录可写；缓存工具缺失时再在「引擎与运行环境」更新引擎。也可手动用 `configs/minimax_h3/minimax_h3_singularity_v3.json` 跑 `tools/cache_minimax_h3_adaln/run_cache_minimax_h3_adaln.sh`（直接从 HuggingFace 下的原始单文件不能直接当 `dit_original_ckpt` 用）。\n\n## 怎么跑\n\n1. 套用本技能：任务 `ref2av`、`model_cls=minimax_h3`、`model-variant=ref2av`、`config_json=configs/minimax_h3/minimax_h3_singularity_v3.json`、960×544、124 帧、29 步（由预设控制，界面「推理步数」保持 0 即不覆盖）。\n2. 把 `model_path` 选为**原生 MiniMax-H3 目录**（里面同时有 `editing/singularity_v3_bf16.safetensors` 与 `adaln/`）。\n3. 在「输入素材」填入参考图片 / 参考视频 / 参考音频（每行一个；提示词用 `<Picture 1>`、`<Video 1>`、`<Audio 1>` 指代），至少一类；提示词建议直写风格（写实 / 东亚写实 / 3D CG / 电影 CG），一镜到底写连续动作与运镜，多镜头按时间顺序分镜写。\n4. 检查命令预览后开始生成。无需、也不要再往「LoRA 加速与风格」加 LoRA（预设 `premerged_loras=[]`，加载 LoRA 会被 LightX2V 拒绝）。\n\n## 限制\n\n- 仅 `ref2av`（参考生音视频），t2av / i2av / l2av / fl2av 请换回 MiniMax-H3 原生权重与预设。\n- 需要新版 LightX2V（含 prepared weights 校验逻辑与 `tools/cache_minimax_h3_adaln` 缓存工具；预设文件由 LightX2V Studio 自动写入），经典 CLI 不支持。\n- 权重许可：MiniMax-H3 社区许可协议（见原仓库 LICENSE / NOTICE），使用前请阅读；B站/YouTube 等展示请遵守作者说明。\n".to_string(),
             recipe: Some(SkillRecipe {
                 task: Some("ref2av".into()),
                 model_cls: Some("minimax_h3".into()),
@@ -426,20 +426,45 @@ fn write_skill_dir(dir: &Path, payload: &SkillCreatePayload) -> Result<(), Strin
     Ok(())
 }
 
-/// 首次运行把内置示例技能写入 `<数据目录>\skills`（已存在则跳过，不覆盖用户修改）。
-pub fn ensure_builtin() -> usize {
-    let root = constants::skills_dir();
-    let mut created = 0usize;
+fn version_parts(v: &str) -> Vec<u32> {
+    v.trim().split('.').map(|s| s.trim().parse::<u32>().unwrap_or(0)).collect()
+}
+
+/// 仅当现有技能确认为 Studio 内置（author 匹配）且版本低于当前内置版本时视为旧内置技能。
+fn builtin_skill_is_outdated(dir: &Path, payload: &SkillCreatePayload) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join("SKILL.md")) else {
+        return false;
+    };
+    let (fm, _) = parse_skill_md(&text);
+    let author = fm.get("author").map(|s| s.trim()).unwrap_or("");
+    if author != payload.author.trim() {
+        return false;
+    }
+    let current = fm.get("version").map(|s| s.trim()).unwrap_or("0.0.0");
+    version_parts(current) < version_parts(&payload.version)
+}
+
+/// 把内置示例技能写入指定技能根目录：缺失则创建；旧版 Studio 内置技能自动升级；不覆盖用户修改的技能。
+pub fn ensure_builtin_in(root: &Path) -> usize {
+    let mut changed = 0usize;
     for payload in builtin_skills() {
         let dir = root.join(&payload.id);
         if dir.join("SKILL.md").is_file() {
+            if builtin_skill_is_outdated(&dir, &payload) && write_skill_dir(&dir, &payload).is_ok() {
+                changed += 1;
+            }
             continue;
         }
         if write_skill_dir(&dir, &payload).is_ok() {
-            created += 1;
+            changed += 1;
         }
     }
-    created
+    changed
+}
+
+/// 首次运行把内置示例技能写入 `<数据目录>\skills`，并升级版本的 Studio 内置技能（不覆盖用户自建或修改过 author 的技能）。
+pub fn ensure_builtin() -> usize {
+    ensure_builtin_in(&constants::skills_dir())
 }
 
 // ============================ 对外操作 ============================
@@ -1111,6 +1136,31 @@ mod tests {
         scan_root(&root, "user", &mut out2);
         assert!(!out2[0].has_recipe);
         assert!(out2[0].error.contains("skill.json 解析失败"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_builtin_upgrades_old_builtin_and_keeps_user_skills() {
+        let root = std::env::temp_dir().join(format!("lxv_skill_upgrade_{}_{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // 首次运行创建全部内置技能
+        assert_eq!(ensure_builtin_in(&root), builtin_skills().len());
+        let sv3_dir = root.join("minimax-h3-singularity-v3");
+        // 模拟旧版 Studio 内置技能
+        let old_md = render_skill_md("minimax-h3-singularity-v3", "旧标题", "旧描述", "1.1.0", "LightX2V Studio", &[], "OLD BODY");
+        fs::write(sv3_dir.join("SKILL.md"), old_md.as_bytes()).unwrap();
+        // 模拟用户自建同名技能（author 不同、版本更低）
+        let custom_dir = root.join("minimax-h3-t2av");
+        let custom_md = render_skill_md("minimax-h3-t2av", "我的自定义", "自定义描述", "0.1.0", "u", &[], "CUSTOM BODY");
+        fs::write(custom_dir.join("SKILL.md"), custom_md.as_bytes()).unwrap();
+        assert_eq!(ensure_builtin_in(&root), 1);
+        let updated = fs::read_to_string(sv3_dir.join("SKILL.md")).unwrap();
+        assert!(updated.contains("version: 1.1.1"));
+        assert!(updated.contains("检测到引擎目录时会自动写入"));
+        assert!(!updated.contains("OLD BODY"));
+        let custom = fs::read_to_string(custom_dir.join("SKILL.md")).unwrap();
+        assert!(custom.contains("CUSTOM BODY"));
         let _ = fs::remove_dir_all(&root);
     }
 

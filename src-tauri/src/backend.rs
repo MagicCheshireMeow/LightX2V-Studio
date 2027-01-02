@@ -144,16 +144,32 @@ pub fn torch_target_matches(torch_cuda: &str, torch_xpu: &str, wanted: &str) -> 
     torch_cuda.trim().starts_with(&expect)
 }
 
-/// 根据后端生成设备选择环境变量。
-/// CUDA → CUDA_VISIBLE_DEVICES；Intel XPU → ONEAPI_DEVICE_SELECTOR=level_zero:<dev>；
-/// ROCm → HIP_VISIBLE_DEVICES；CPU / 其他不注入设备变量。
+/// LightX2V 引擎通过 `PLATFORM` 环境变量选择平台实现；缺省会回退到 `cuda`，
+/// 导致 Intel XPU / AMD ROCm 环境下引擎初始化直接失败。
+pub fn platform_env_value(backend: &str) -> Option<&'static str> {
+    match normalize_device_backend(backend).as_str() {
+        CUDA => Some("cuda"),
+        XPU => Some("intel_xpu"),
+        ROCM => Some("amd_rocm"),
+        _ => None,
+    }
+}
+
+/// 根据后端生成引擎运行环境变量。
+/// CUDA → PLATFORM=cuda + CUDA_VISIBLE_DEVICES；Intel XPU → PLATFORM=intel_xpu +
+/// ONEAPI_DEVICE_SELECTOR=level_zero:<dev>；ROCm → PLATFORM=amd_rocm + HIP_VISIBLE_DEVICES；
+/// CPU / 其他不注入平台或设备变量。
 pub fn device_env_vars(backend: &str, device: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if let Some(platform) = platform_env_value(backend) {
+        out.push(("PLATFORM", platform.to_string()));
+    }
     let d = device.trim();
     if d.is_empty() || d.eq_ignore_ascii_case("auto") {
-        return Vec::new();
+        return out;
     }
     match normalize_device_backend(backend).as_str() {
-        CUDA => vec![("CUDA_VISIBLE_DEVICES", d.to_string())],
+        CUDA => out.push(("CUDA_VISIBLE_DEVICES", d.to_string())),
         XPU => {
             let lower = d.to_ascii_lowercase();
             let val = if lower.starts_with("level_zero:") {
@@ -161,11 +177,12 @@ pub fn device_env_vars(backend: &str, device: &str) -> Vec<(&'static str, String
             } else {
                 format!("level_zero:{}", d)
             };
-            vec![("ONEAPI_DEVICE_SELECTOR", val)]
+            out.push(("ONEAPI_DEVICE_SELECTOR", val));
         }
-        ROCM => vec![("HIP_VISIBLE_DEVICES", d.to_string())],
-        _ => Vec::new(),
+        ROCM => out.push(("HIP_VISIBLE_DEVICES", d.to_string())),
+        _ => {}
     }
+    out
 }
 
 /// 分配器环境变量：仅 CUDA 注入，避免把 CUDA 专用变量带给 XPU/其他后端。
@@ -289,24 +306,42 @@ mod tests {
     fn device_env_vars_are_backend_specific() {
         assert_eq!(
             device_env_vars(CUDA, "0"),
-            vec![("CUDA_VISIBLE_DEVICES", "0".to_string())]
+            vec![
+                ("PLATFORM", "cuda".to_string()),
+                ("CUDA_VISIBLE_DEVICES", "0".to_string())
+            ]
         );
         assert_eq!(
             device_env_vars(XPU, "0,1"),
-            vec![("ONEAPI_DEVICE_SELECTOR", "level_zero:0,1".to_string())]
+            vec![
+                ("PLATFORM", "intel_xpu".to_string()),
+                ("ONEAPI_DEVICE_SELECTOR", "level_zero:0,1".to_string())
+            ]
         );
         assert_eq!(
             device_env_vars(XPU, "level_zero:1"),
-            vec![("ONEAPI_DEVICE_SELECTOR", "level_zero:1".to_string())]
+            vec![
+                ("PLATFORM", "intel_xpu".to_string()),
+                ("ONEAPI_DEVICE_SELECTOR", "level_zero:1".to_string())
+            ]
         );
         assert_eq!(
             device_env_vars(ROCM, "0"),
-            vec![("HIP_VISIBLE_DEVICES", "0".to_string())]
+            vec![
+                ("PLATFORM", "amd_rocm".to_string()),
+                ("HIP_VISIBLE_DEVICES", "0".to_string())
+            ]
         );
         assert!(device_env_vars(CPU, "0").is_empty());
         assert!(device_env_vars(OTHER, "0").is_empty());
-        assert!(device_env_vars(XPU, "").is_empty());
-        assert!(device_env_vars(XPU, "auto").is_empty());
+        assert_eq!(
+            device_env_vars(XPU, ""),
+            vec![("PLATFORM", "intel_xpu".to_string())]
+        );
+        assert_eq!(
+            device_env_vars(XPU, "auto"),
+            vec![("PLATFORM", "intel_xpu".to_string())]
+        );
         assert_eq!(alloc_env_vars(CUDA).len(), 2);
         assert!(alloc_env_vars(XPU).is_empty());
         assert!(alloc_env_vars(CPU).is_empty());

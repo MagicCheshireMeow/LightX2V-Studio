@@ -1283,6 +1283,7 @@ mod tests {
         let joined = res.args.join("\n");
         assert!(joined.contains("--attn_type\nsage_attn2"), "{}", joined);
         assert!(joined.ends_with("--foo\na b"), "{}", joined);
+        assert!(res.env_vars.iter().any(|e| e.key == "PLATFORM" && e.value == "cuda"));
         assert!(res.env_vars.iter().any(|e| e.key == "CUDA_VISIBLE_DEVICES" && e.value == "0"));
         assert!(res.env_vars.iter().any(|e| e.key == "PYTHONPATH"));
         assert!(res.env_vars.iter().any(|e| e.key == "PYTORCH_CUDA_ALLOC_CONF"));
@@ -1297,6 +1298,7 @@ mod tests {
         req.cuda_devices = "0,1".into();
         let res = build(&req, &root.join("data"));
         assert!(res.ok, "errors: {:?}", res.errors);
+        assert!(res.env_vars.iter().any(|e| e.key == "PLATFORM" && e.value == "intel_xpu"), "{:?}", res.env_vars);
         assert!(res.env_vars.iter().any(|e| e.key == "ONEAPI_DEVICE_SELECTOR" && e.value == "level_zero:0,1"), "{:?}", res.env_vars);
         assert!(!res.env_vars.iter().any(|e| e.key == "CUDA_VISIBLE_DEVICES"), "{:?}", res.env_vars);
         assert!(!res.env_vars.iter().any(|e| e.key == "PYTORCH_CUDA_ALLOC_CONF"), "{:?}", res.env_vars);
@@ -1312,12 +1314,14 @@ mod tests {
         req.cuda_devices = "1".into();
         let res = build(&req, &root.join("data"));
         assert!(res.ok, "errors: {:?}", res.errors);
+        assert!(res.env_vars.iter().any(|e| e.key == "PLATFORM" && e.value == "amd_rocm"));
         assert!(res.env_vars.iter().any(|e| e.key == "HIP_VISIBLE_DEVICES" && e.value == "1"));
         assert!(!res.env_vars.iter().any(|e| e.key == "CUDA_VISIBLE_DEVICES"));
         assert!(!res.env_vars.iter().any(|e| e.key == "ONEAPI_DEVICE_SELECTOR"));
         req.device_backend = "cpu".into();
         let res_cpu = build(&req, &root.join("data"));
         assert!(res_cpu.ok, "errors: {:?}", res_cpu.errors);
+        assert!(!res_cpu.env_vars.iter().any(|e| e.key == "PLATFORM"));
         assert!(!res_cpu.env_vars.iter().any(|e| e.key == "CUDA_VISIBLE_DEVICES"));
         assert!(!res_cpu.env_vars.iter().any(|e| e.key == "HIP_VISIBLE_DEVICES"));
         assert!(!res_cpu.env_vars.iter().any(|e| e.key == "ONEAPI_DEVICE_SELECTOR"));

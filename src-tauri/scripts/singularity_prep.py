@@ -588,7 +588,7 @@ def run_cache_stage(model_path, config_json, lightx2v_dir, output_path):
         raise PrepError(f"LightX2V 目录不存在：{lx_dir}。请先在「引擎与运行环境」安装/配置引擎。", 3)
     if not config_json.is_file():
         raise PrepError(
-            f"缺少 Singularity V3 预设：{config_json}。请到「引擎与运行环境」更新 LightX2V 引擎（main 最新版）。",
+            f"缺少 Singularity V3 预设：{config_json}。请重新打开「模型库」让 LightX2V Studio 自动写入内置预设，或确认引擎目录可写。",
             3,
         )
     if not cache_script.is_file():
@@ -648,8 +648,8 @@ def run_cache_stage(model_path, config_json, lightx2v_dir, output_path):
     code = proc.wait()
     if code != 0:
         raise PrepError(
-            "AdaLN 缓存生成失败（常见原因：当前 Python 环境未安装 CUDA 版 PyTorch、"
-            "没有可用的 NVIDIA 显卡，或 LightX2V 依赖不完整）。请查看上方日志。",
+            "AdaLN 缓存生成失败（常见原因：当前 Python 环境未安装匹配当前设备的 PyTorch、"
+            "缺少可用 GPU，或 LightX2V 依赖不完整）。请查看上方日志。",
             3,
         )
 

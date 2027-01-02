@@ -70,7 +70,7 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 | Release 资产 | 大小 | 说明 |
 | --- | --- | --- |
-| `LightX2V.Studio.exe` | 4,765,184 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
+| `LightX2V.Studio.exe` | 4,769,280 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
 | `en.json.br` | 34,842 B | English 语言包 |
 | `zh-TW.json.br` | 29,739 B | 繁體中文语言包 |
 | `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（安装引擎时按需下载，已核实裁剪清单） |
@@ -101,7 +101,7 @@ LightX2V Studio/
 `LightX2V.Studio.exe` 的 SHA-256：
 
 ```text
-D0A3CFA8E70113E63CE20EAED07757B2984CE79AB47E1703FF00E3822AF74602
+CBD514B18EBAA17E2A680955942676A60D3B1931E7FCA4E029C5D0EDBF73108D
 ```
 
 ## 软件内自动更新

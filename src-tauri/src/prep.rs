@@ -25,6 +25,10 @@ pub const H3_LAYERS: i64 = 50;
 pub const CONVERTED_TENSOR_COUNT: usize = 638;
 
 const PREP_SCRIPT: &str = include_str!("../scripts/singularity_prep.py");
+/// 上游 LightX2V `main` 目前未收录 Singularity V3 预设（该预设位于同组织的
+/// `ModelTC/LightX2V-MG` `magi2` 分支），因此由软件内置并自动写入引擎目录，
+/// 避免“已装最新引擎却始终缺少预设”的死循环。
+const SINGULARITY_PRESET: &str = include_str!("../resources/minimax_h3_singularity_v3.json");
 
 pub const NATIVE_REQUIRED_KEYS: &[&str] = &[
     "proj_in.weight",
@@ -372,6 +376,50 @@ pub fn find_ready_cache(h3_root: &Path, converted_path: &Path) -> Option<PathBuf
     None
 }
 
+fn preset_text_is_valid(text: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    let expected_hybrid = format!("editing/{}", SOURCE_NAME);
+    v.get("model_cls").and_then(|x| x.as_str()) == Some("minimax_h3")
+        && v.get("model_variant").and_then(|x| x.as_str()) == Some("ref2av")
+        && v.get("hybrid_checkpoint").and_then(|x| x.as_str()) == Some(expected_hybrid.as_str())
+        && v.get("dit_original_ckpt").and_then(|x| x.as_str()) == Some(CONVERTED_REL)
+        && v.get("use_adaln_cache").and_then(|x| x.as_bool()) == Some(true)
+        && v.get("premerged_loras")
+            .and_then(|x| x.as_array())
+            .is_some_and(|a| a.is_empty())
+}
+
+fn engine_dir_accepts_preset(lx: &Path) -> bool {
+    lx.is_dir() && (lx.join("lightx2v").is_dir() || lx.join("configs").is_dir())
+}
+
+/// 把内置的 Singularity V3 预设写入引擎目录（仅缺失或内容不完整时写入）。
+/// 上游 LightX2V `main` 尚未收录该预设，不能依赖“更新引擎”补齐。
+/// 返回预设文件最终是否可用。
+pub fn ensure_config(lx: &Path) -> bool {
+    if !engine_dir_accepts_preset(lx) {
+        return false;
+    }
+    let path = lx.join(CONFIG_REL);
+    let need_write = match fs::read_to_string(&path) {
+        Ok(existing) => !preset_text_is_valid(&existing),
+        Err(_) => true,
+    };
+    if need_write {
+        if let Some(parent) = path.parent() {
+            if fs::create_dir_all(parent).is_err() {
+                return false;
+            }
+        }
+        if fs::write(&path, SINGULARITY_PRESET).is_err() {
+            return false;
+        }
+    }
+    path.is_file()
+}
+
 pub fn status(models_dir: &str, lightx2v_dir: &str) -> SingularityStatus {
     let models_dir_trim = models_dir.trim().to_string();
     let lx_dir_trim = lightx2v_dir.trim().to_string();
@@ -448,7 +496,7 @@ pub fn status(models_dir: &str, lightx2v_dir: &str) -> SingularityStatus {
 
     if !lx_dir_trim.is_empty() {
         let lx = PathBuf::from(&lx_dir_trim);
-        out.config_available = lx.join(CONFIG_REL).is_file();
+        out.config_available = ensure_config(&lx);
         out.cache_script_available = lx.join(CACHE_SCRIPT_REL).is_file();
     }
 
@@ -462,7 +510,7 @@ pub fn status(models_dir: &str, lightx2v_dir: &str) -> SingularityStatus {
         engine_warn = "未配置 LightX2V 目录：转换后无法自动生成 AdaLN 缓存。".to_string();
     } else if !out.config_available {
         engine_warn = format!(
-            "当前 LightX2V 缺少 Singularity V3 预设（{}）：请在「引擎与运行环境」更新 LightX2V 引擎。",
+            "当前 LightX2V 目录缺少 Singularity V3 预设且自动写入失败（{}）：请确认引擎目录完整且可写。",
             CONFIG_REL
         );
     } else if !out.cache_script_available {
@@ -580,9 +628,9 @@ pub fn plan_prep(models_dir: &str, lightx2v_dir: &str, force: bool) -> Result<Pr
         return Err(format!("LightX2V 目录不存在：{}。请在「引擎与运行环境」安装/更新引擎。", lx_trim));
     }
     let config_path = lx_path.join(CONFIG_REL);
-    if !config_path.is_file() {
+    if !ensure_config(&lx_path) {
         return Err(format!(
-            "当前 LightX2V 引擎缺少 Singularity V3 预设：{}。请在「引擎与运行环境」更新 LightX2V 引擎（需要 main 最新版）。",
+            "当前 LightX2V 引擎缺少 Singularity V3 预设且无法自动写入：{}。请确认引擎目录完整且可写。",
             config_path.to_string_lossy()
         ));
     }
@@ -878,6 +926,63 @@ mod tests {
         assert!(err.contains("缺少 Singularity V3 预设"), "{}", err);
         let _ = fs::remove_dir_all(&models);
         let _ = fs::remove_dir_all(&empty_lx);
+    }
+
+    #[test]
+    fn embedded_preset_is_valid_and_installed_into_engine() {
+        let v: serde_json::Value = serde_json::from_str(SINGULARITY_PRESET).unwrap();
+        assert_eq!(v["model_cls"], "minimax_h3");
+        assert_eq!(v["model_variant"], "ref2av");
+        assert_eq!(v["hybrid_checkpoint"], format!("editing/{}", SOURCE_NAME));
+        assert_eq!(v["dit_original_ckpt"], CONVERTED_REL);
+        assert_eq!(v["premerged_loras"], serde_json::json!([]));
+        assert_eq!(v["infer_steps"], H3_STEPS);
+        assert_eq!(v["fps"], 24);
+        assert_eq!(v["use_adaln_cache"], true);
+        assert_eq!(v["adaln_cache_dir"], "adaln");
+        assert_eq!(v["video_flow_shift"], H3_VIDEO_SHIFT);
+        assert_eq!(v["audio_flow_shift"], H3_AUDIO_SHIFT);
+
+        let lx = temp_root("preset-engine");
+        fs::create_dir_all(lx.join("lightx2v")).unwrap();
+        fs::create_dir_all(lx.join("tools").join("cache_minimax_h3_adaln")).unwrap();
+        fs::write(lx.join(CACHE_SCRIPT_REL), b"# fake").unwrap();
+        let path = lx.join(CONFIG_REL);
+        assert!(!path.is_file());
+        assert!(ensure_config(&lx));
+        assert_eq!(fs::read_to_string(&path).unwrap(), SINGULARITY_PRESET);
+        // 内容不完整的旧预设会被内置版本修复。
+        fs::write(&path, "{}").unwrap();
+        assert!(ensure_config(&lx));
+        assert_eq!(fs::read_to_string(&path).unwrap(), SINGULARITY_PRESET);
+        let _ = fs::remove_dir_all(&lx);
+    }
+
+    #[test]
+    fn status_and_plan_auto_repair_missing_preset_in_engine_layout() {
+        let models = temp_root("auto-preset-models");
+        let lx = temp_root("auto-preset-lx");
+        fs::create_dir_all(lx.join("lightx2v")).unwrap();
+        fs::create_dir_all(lx.join("tools").join("cache_minimax_h3_adaln")).unwrap();
+        fs::write(lx.join(CACHE_SCRIPT_REL), b"# fake").unwrap();
+        let ms = models.to_string_lossy().to_string();
+        let ls = lx.to_string_lossy().to_string();
+        assert!(!lx.join(CONFIG_REL).is_file());
+        let st = status(&ms, &ls);
+        assert!(st.config_available, "warning: {}", st.warning);
+        assert!(st.warning.is_empty(), "warning: {}", st.warning);
+        assert_eq!(fs::read_to_string(lx.join(CONFIG_REL)).unwrap(), SINGULARITY_PRESET);
+
+        // plan_prep 也会在写盘前自动补齐（模拟预设被删除后直接点击转换）。
+        fs::remove_file(lx.join(CONFIG_REL)).unwrap();
+        let src = download_dir(&ms).join(SOURCE_NAME);
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        fs::write(&src, b"source").unwrap();
+        let plan = plan_prep(&ms, &ls, false).unwrap();
+        assert!(plan.config_path.is_file());
+        assert_eq!(fs::read_to_string(&plan.config_path).unwrap(), SINGULARITY_PRESET);
+        let _ = fs::remove_dir_all(&models);
+        let _ = fs::remove_dir_all(&lx);
     }
 
     #[test]
