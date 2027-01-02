@@ -317,7 +317,7 @@
         <div class="ctx-assets">
           <button type="button" class="ctx-item" data-ctx-scroll="#singularityBanner"><b>Singularity V3 一键准备</b><span class="cs">下载 → 转换 → AdaLN 缓存 → 预设</span></button>
           <button type="button" class="ctx-item" data-ctx-scroll="#modelsLocalCard"><b>本地模型</b><span class="cs" id="ctxModelsLocalSub">扫描模型根目录</span></button>
-          <button type="button" class="ctx-item" data-ctx-scroll="#modelsCatalogCard"><b>推荐模型</b><span class="cs">自动探测（默认） / HF / hf-mirror / ModelScope</span></button>
+          <button type="button" class="ctx-item" data-ctx-scroll="#modelsCatalogCard"><b>推荐模型</b><span class="cs">在线清单（GitHub 优先 / CNB 托底）</span></button>
         </div>
         <div class="ctx-cap">下载源</div>
         <div class="ctx-links" id="ctxDlSource">
@@ -1037,7 +1037,7 @@
         <div class="page-head">
           <div>
             <h1>模型库</h1>
-            <p class="hint">扫描模型根目录；模型下载通过外部 huggingface_hub / modelscope CLI 执行，不打包进本程序。下载源默认「自动探测」：按模型可用仓库与各源连通延迟自动选择 HuggingFace / hf-mirror / ModelScope；也可在左侧「模型库分区 › 下载源」手动指定。每项标注下载体积与建议预留空间；下载支持多任务并行与排队，并支持断点续传（可暂停后继续，退出后下次启动自动续传未完成任务）。Singularity V3 下载后可在顶部一键转换并生成 AdaLN 缓存。</p>
+            <p class="hint">扫描模型根目录；可用模型清单与 Singularity V3 等预设由仓库在线维护，软件每次启动自动拉取（GitHub 优先，CNB 托底），不在程序内写死。模型下载通过外部 huggingface_hub / modelscope CLI 执行，不打包进本程序。下载源默认「自动探测」：按模型可用仓库与各源连通延迟自动选择 HuggingFace / hf-mirror / ModelScope；也可在左侧「模型库分区 › 下载源」手动指定。每项标注下载体积与建议预留空间；下载支持多任务并行与排队，并支持断点续传（可暂停后继续，退出后下次启动自动续传未完成任务）。Singularity V3 下载后可在顶部一键转换并生成 AdaLN 缓存。</p>
           </div>
           <div class="row">
             <button class="mini" id="modelsRescanBtn" type="button">重新扫描</button>
@@ -1075,10 +1075,12 @@
 
         <section class="card full" id="modelsCatalogCard">
           <div class="row card-head">
-            <h2>推荐模型（官方仓库）</h2>
+            <h2>推荐模型（在线清单）</h2>
             <span class="hint mono" id="modelsDiskInfo">—</span>
+            <button class="mini" id="modelsCatalogRefreshBtn" type="button" title="从 GitHub 优先、CNB 托底重新拉取模型清单与预设">刷新清单</button>
           </div>
-          <div class="hint" id="dlSourceHint" style="margin:-4px 0 10px">—</div>
+          <div class="hint" id="catalogSyncStatus" style="margin:-4px 0 4px">尚未同步在线清单（GitHub 优先，CNB 托底）</div>
+          <div class="hint" id="dlSourceHint" style="margin:0 0 10px">—</div>
           <div class="catalog" id="modelCatalog"></div>
         </section>
       </section>

@@ -20,7 +20,8 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 - **双界面模式**：极简模式面向少量、快速出片；工作台模式提供完整参数、任务队列、资产与引擎管理。
 - **丰富的生成任务**：支持 T2V、I2V、FLF2V、S2V、T2I、I2I 等基础任务，以及 MiniMax-H3 音视频、参考生成、视频超分等进阶任务。
-- **模型库**：内置 28 个推荐模型，标注下载体积与建议预留空间；下载源统一在左侧「模型库分区 › 下载源」选择，支持「自动探测」（默认）、HuggingFace、hf-mirror、ModelScope。自动探测会在开始下载或复制命令时，根据模型是否有可用的 ModelScope 官方仓库（带 `include` 过滤条件时跳过）并并发检测各源连通延迟自动选择，全部不可达时回退 hf-mirror；实际下载源会锁定到任务并在队列中显示为「自动探测 → 实际源」，旧配置中默认的 hf-mirror 会一次性迁移为自动探测。支持多任务并行下载（「同时下载」1–6 个可调，超出自动排队），模型库页与运行日志页均提供下载任务队列，实时显示每个任务相对完整模型的整体百分比进度（以 HF `Fetching N files` / ModelScope `Downloading: n/N` 整仓汇总条为准，单文件进度不再让进度条回退，运行中只增不减，退出码 0 才到 100%）与当前文件 / 字节详情，支持暂停、取消排队、继续续传、重试、移除及退出后自动续传；HuggingFace / hf-mirror 下载启用 `--format human` 进度输出，ModelScope 展示其真实仓库名；点击「复制命令」时会按当前 Python 环境实际安装的 `huggingface_hub` 版本自动选择新版 / 旧版 CLI 模块（旧版 0.x 不带 `--format human`）。
+- **模型库**：可用模型清单不再写死进程序，统一维护在仓库 `models/index.json`（当前 28 个推荐模型），软件每次启动在线拉取（GitHub 优先，CNB 托底），也可在模型库页点击「刷新清单」手动更新；每项标注下载体积与建议预留空间。下载源统一在左侧「模型库分区 › 下载源」选择，支持「自动探测」（默认）、HuggingFace、hf-mirror、ModelScope。自动探测会在开始下载或复制命令时，根据模型是否有可用的 ModelScope 官方仓库（带 `include` 过滤条件时跳过）并并发检测各源连通延迟自动选择，全部不可达时回退 hf-mirror；实际下载源会锁定到任务并在队列中显示为「自动探测 → 实际源」，旧配置中默认的 hf-mirror 会一次性迁移为自动探测。支持多任务并行下载（「同时下载」1–6 个可调，超出自动排队），模型库页与运行日志页均提供下载任务队列，实时显示每个任务相对完整模型的整体百分比进度（以 HF `Fetching N files` / ModelScope `Downloading: n/N` 整仓汇总条为准，单文件进度不再让进度条回退，运行中只增不减，退出码 0 才到 100%）与当前文件 / 字节详情，支持暂停、取消排队、继续续传、重试、移除及退出后自动续传；HuggingFace / hf-mirror 下载启用 `--format human` 进度输出，ModelScope 展示其真实仓库名；点击「复制命令」时会按当前 Python 环境实际安装的 `huggingface_hub` 版本自动选择新版 / 旧版 CLI 模块（旧版 0.x 不带 `--format human`）。
+- **在线预设目录**：Singularity V3 等引擎预设不再内嵌到 exe，统一放在仓库 `presets/` 目录并由 `presets/index.json` 清单索引（含文件大小与 SHA-256）；软件启动 / 刷新时在线拉取，校验通过后自动写入引擎 `configs/` 目标路径。GitHub 不可用、超时、慢速或校验失败时自动切换 CNB 托底；离线时保留上次有效缓存，首次离线无缓存则在界面提示重新拉取。
 - **独立运行环境**：应用内完成引擎下载、虚拟环境创建、PyTorch 与 LightX2V 依赖安装；支持 NVIDIA CUDA、Intel XPU、ROCm、CPU 等后端配置。
 - **精简 exe + 按需精简 Python**：主程序不内嵌 Python 运行时（约 4.8 MB，Release 使用 fat LTO 优化）；安装引擎且本机没有可用 Python 3.10–3.12 时，自动从 Releases 按需下载经过裁剪的 CPython 3.12.16 Windows x64 运行时（约 9.5 MB 压缩包），大小与 SHA-256 校验后解压到 `runtime\python`，支持 `curl -C -` 断点续传（GitHub 默认、CNB 备用、gh-proxy 兜底）。
 - **LoRA 与快捷配方**：支持多个 LoRA、强度与 alpha 配置，可将常用参数保存为快捷配方或提示词。
@@ -40,6 +41,10 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 | 工作台 · 深色 | 模型库 · 体积 / 预留与续传 |
 | --- | --- |
 | ![工作台 · 深色](screenshots/24-workbench-tabs-dark.png) | ![模型库 · 体积与续传](screenshots/31-models-size-resume.png) |
+
+| 模型库 · 在线清单与预设（实机） | 模型库 · English 界面（在线清单） |
+| --- | --- |
+| ![模型库 · 在线清单与预设](screenshots/35-models-online-catalog.png) | ![模型库 · English](screenshots/36-models-online-catalog-en.png) |
 
 | 环境与设置 · 引擎 | 环境与设置 · 精简 Python 按需运行时 |
 | --- | --- |
@@ -70,9 +75,9 @@ LightX2V Studio 是一个面向 **LightX2V** 的轻量级 Windows 桌面工作�
 
 | Release 资产 | 大小 | 说明 |
 | --- | --- | --- |
-| `LightX2V.Studio.exe` | 4,769,280 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
-| `en.json.br` | 34,842 B | English 语言包 |
-| `zh-TW.json.br` | 29,739 B | 繁體中文语言包 |
+| `LightX2V.Studio.exe` | 4,836,352 B | Windows x64 主程序（单文件，可直接运行；上传时文件名 `LightX2V Studio.exe` 中的空格会被 GitHub 规范化为 `.`） |
+| `en.json.br` | 33,452 B | English 语言包 |
+| `zh-TW.json.br` | 28,977 B | 繁體中文语言包 |
 | `python312-runtime-3.12.16-trimA-v1.tar.xz` | 9,980,896 B | 精简版 CPython 3.12.16 运行时归档（安装引擎时按需下载，已核实裁剪清单） |
 | `python312-runtime.json` | 1,631 B | 运行时归档构建清单 |
 | `SHA256SUMS.txt` | 440 B | 所有资产的 SHA-256 校验值 |
@@ -89,6 +94,21 @@ LightX2V Studio/
 
 简体中文已内置于主程序，无需额外语言包。双击 `LightX2V Studio.exe` 即可运行，首次运行时应用会在自身目录创建配置、日志、输出与技能目录，便携模式下配置保存在同目录的 `LightX2V Studio.conf`（TOML）；若当前目录不可写，则回退到 `%APPDATA%\LightX2V Studio`。
 
+## 在线模型清单与预设目录
+
+软件不在 exe 内硬编码可用模型列表，也不内嵌 Singularity V3 等引擎预设，改为从仓库在线维护：
+
+```text
+models/index.json                        # 可用模型清单（schema=1，含每个模型的仓库、体积、预留空间、说明）
+presets/index.json                       # 预设清单（schema=1，含 id、name、file、target、size、sha256）
+presets/minimax_h3_singularity_v3.json   # 预设文件本体
+```
+
+- 软件每次启动先读取 `<数据目录>/catalog/` 本地缓存立即渲染，再在后台在线拉取最新清单与预设；模型库页「刷新清单」可随时手动更新。
+- 所有在线拉取统一遵循 **GitHub 优先、CNB 托底**：GitHub 不可用、慢速、超时或内容校验失败时自动切换到 CNB；清单与预设均校验 schema、安全相对路径、文件大小与 SHA-256，校验不通过不会覆盖本地有效缓存。
+- 预设下载保存在 `<数据目录>/catalog/presets/`，启动 / 刷新后自动写入已配置引擎目录的 `target` 路径（如 `configs/minimax_h3/minimax_h3_singularity_v3.json`）；离线时仍可使用已验证缓存。
+- 首次离线且无缓存时，模型库会显示在线获取失败原因并保留「刷新清单」入口，Singularity 准备区会提示先在线获取预设，不再宣称内置预设可用。
+
 ### 精简 Python 运行时（按需下载）
 
 主程序**不再内嵌** Python 运行时，保持约 4.8 MB 的精简体积。只有当你在「环境与设置 › 引擎与运行环境」安装引擎、且本机没有可用的 Python 3.10–3.12 时，应用才会按需下载 `python312-runtime-3.12.16-trimA-v1.tar.xz`（9,980,896 B，固定 SHA-256 校验）：
@@ -101,7 +121,7 @@ LightX2V Studio/
 `LightX2V.Studio.exe` 的 SHA-256：
 
 ```text
-CBD514B18EBAA17E2A680955942676A60D3B1931E7FCA4E029C5D0EDBF73108D
+5B272456C514D81E741AB79A53ED3697B3F6561C1FDB6B08AB942AD21401441F
 ```
 
 ## 软件内自动更新

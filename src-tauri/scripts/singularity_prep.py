@@ -588,7 +588,7 @@ def run_cache_stage(model_path, config_json, lightx2v_dir, output_path):
         raise PrepError(f"LightX2V 目录不存在：{lx_dir}。请先在「引擎与运行环境」安装/配置引擎。", 3)
     if not config_json.is_file():
         raise PrepError(
-            f"缺少 Singularity V3 预设：{config_json}。请重新打开「模型库」让 LightX2V Studio 自动写入内置预设，或确认引擎目录可写。",
+            f"缺少 Singularity V3 预设：{config_json}。请在「模型库」点击「刷新清单」让 LightX2V Studio 从仓库在线获取预设并写入引擎目录，或确认引擎目录可写。",
             3,
         )
     if not cache_script.is_file():

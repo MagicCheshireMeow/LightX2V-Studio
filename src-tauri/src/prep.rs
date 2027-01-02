@@ -14,7 +14,7 @@ use serde::Serialize;
 
 pub const SOURCE_NAME: &str = "Minimax-h3_Singularity_ref2va_v3_bf16.safetensors";
 pub const CONVERTED_REL: &str = "editing/singularity_v3_bf16.safetensors";
-pub const CONFIG_REL: &str = "configs/minimax_h3/minimax_h3_singularity_v3.json";
+pub const CONFIG_REL: &str = crate::catalog::SINGULARITY_PRESET_TARGET;
 pub const CACHE_SCRIPT_REL: &str = "tools/cache_minimax_h3_adaln/cache_minimax_h3_adaln.py";
 pub const LEGACY_DIR_NAME: &str = "MiniMax-H3-Singularity-V3";
 pub const H3_DIR_NAME: &str = "MiniMax-H3";
@@ -25,10 +25,6 @@ pub const H3_LAYERS: i64 = 50;
 pub const CONVERTED_TENSOR_COUNT: usize = 638;
 
 const PREP_SCRIPT: &str = include_str!("../scripts/singularity_prep.py");
-/// 上游 LightX2V `main` 目前未收录 Singularity V3 预设（该预设位于同组织的
-/// `ModelTC/LightX2V-MG` `magi2` 分支），因此由软件内置并自动写入引擎目录，
-/// 避免“已装最新引擎却始终缺少预设”的死循环。
-const SINGULARITY_PRESET: &str = include_str!("../resources/minimax_h3_singularity_v3.json");
 
 pub const NATIVE_REQUIRED_KEYS: &[&str] = &[
     "proj_in.weight",
@@ -395,29 +391,20 @@ fn engine_dir_accepts_preset(lx: &Path) -> bool {
     lx.is_dir() && (lx.join("lightx2v").is_dir() || lx.join("configs").is_dir())
 }
 
-/// 把内置的 Singularity V3 预设写入引擎目录（仅缺失或内容不完整时写入）。
-/// 上游 LightX2V `main` 尚未收录该预设，不能依赖“更新引擎”补齐。
+/// 把在线下载到本地缓存的 Singularity V3 预设写入引擎目录（仅缺失或内容不一致时写入）。
+/// 预设内容不再内置进程序，而是启动时从仓库在线获取（GitHub 优先、CNB 托底）。
+/// 若本次尚未获取到缓存但引擎目录里已有合法预设，仍保持可用（离线兼容）。
 /// 返回预设文件最终是否可用。
 pub fn ensure_config(lx: &Path) -> bool {
     if !engine_dir_accepts_preset(lx) {
         return false;
     }
+    let _ = crate::catalog::install_cached_presets_into_default(lx);
     let path = lx.join(CONFIG_REL);
-    let need_write = match fs::read_to_string(&path) {
-        Ok(existing) => !preset_text_is_valid(&existing),
-        Err(_) => true,
-    };
-    if need_write {
-        if let Some(parent) = path.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                return false;
-            }
-        }
-        if fs::write(&path, SINGULARITY_PRESET).is_err() {
-            return false;
-        }
+    match fs::read_to_string(&path) {
+        Ok(existing) => preset_text_is_valid(&existing),
+        Err(_) => false,
     }
-    path.is_file()
 }
 
 pub fn status(models_dir: &str, lightx2v_dir: &str) -> SingularityStatus {
@@ -509,10 +496,14 @@ pub fn status(models_dir: &str, lightx2v_dir: &str) -> SingularityStatus {
     if out.lightx2v_dir.is_empty() {
         engine_warn = "未配置 LightX2V 目录：转换后无法自动生成 AdaLN 缓存。".to_string();
     } else if !out.config_available {
-        engine_warn = format!(
-            "当前 LightX2V 目录缺少 Singularity V3 预设且自动写入失败（{}）：请确认引擎目录完整且可写。",
-            CONFIG_REL
-        );
+        if !crate::catalog::singularity_preset_cached_default() {
+            engine_warn = "尚未从仓库在线获取 Singularity V3 预设（GitHub 优先、CNB 托底）：请检查网络后点击「刷新清单」或重新检测。".to_string();
+        } else {
+            engine_warn = format!(
+                "当前 LightX2V 目录缺少 Singularity V3 预设且自动写入失败（{}）：请确认引擎目录完整且可写。",
+                CONFIG_REL
+            );
+        }
     } else if !out.cache_script_available {
         engine_warn = format!(
             "当前 LightX2V 缺少 AdaLN 缓存工具（{}）：请更新 LightX2V 引擎。",
@@ -629,6 +620,12 @@ pub fn plan_prep(models_dir: &str, lightx2v_dir: &str, force: bool) -> Result<Pr
     }
     let config_path = lx_path.join(CONFIG_REL);
     if !ensure_config(&lx_path) {
+        if !crate::catalog::singularity_preset_cached_default() {
+            return Err(format!(
+                "尚未从仓库在线获取 Singularity V3 预设（GitHub 优先、CNB 托底），无法写入：{}。请检查网络后点击「刷新清单」或重新检测。",
+                config_path.to_string_lossy()
+            ));
+        }
         return Err(format!(
             "当前 LightX2V 引擎缺少 Singularity V3 预设且无法自动写入：{}。请确认引擎目录完整且可写。",
             config_path.to_string_lossy()
@@ -784,6 +781,7 @@ mod tests {
 
     #[test]
     fn status_progresses_from_download_to_ready() {
+        crate::catalog::use_repo_cache_for_tests();
         let models = temp_root("models");
         let lx = fake_lx("ready");
         let h3 = h3_root(&models.to_string_lossy());
@@ -864,6 +862,7 @@ mod tests {
 
     #[test]
     fn legacy_source_is_detected_and_linked_canonically() {
+        crate::catalog::use_repo_cache_for_tests();
         let models = temp_root("legacy");
         let lx = fake_lx("legacy");
         let legacy = models.join(LEGACY_DIR_NAME).join("editing").join(SOURCE_NAME);
@@ -883,6 +882,7 @@ mod tests {
 
     #[test]
     fn plan_prep_requires_source_and_supports_cache_only_and_force() {
+        crate::catalog::use_repo_cache_for_tests();
         let models = temp_root("plan");
         let lx = fake_lx("plan");
         let ms = models.to_string_lossy().to_string();
@@ -916,6 +916,7 @@ mod tests {
 
     #[test]
     fn missing_engine_prerequisites_are_reported() {
+        crate::catalog::use_repo_cache_for_tests();
         let models = temp_root("engine");
         let src = download_dir(&models.to_string_lossy()).join(SOURCE_NAME);
         fs::create_dir_all(src.parent().unwrap()).unwrap();
@@ -929,8 +930,14 @@ mod tests {
     }
 
     #[test]
-    fn embedded_preset_is_valid_and_installed_into_engine() {
-        let v: serde_json::Value = serde_json::from_str(SINGULARITY_PRESET).unwrap();
+    fn cached_repo_preset_is_valid_and_installed_into_engine() {
+        crate::catalog::use_repo_cache_for_tests();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let preset_text = fs::read_to_string(
+            repo.join("presets").join("minimax_h3_singularity_v3.json"),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preset_text).unwrap();
         assert_eq!(v["model_cls"], "minimax_h3");
         assert_eq!(v["model_variant"], "ref2av");
         assert_eq!(v["hybrid_checkpoint"], format!("editing/{}", SOURCE_NAME));
@@ -950,16 +957,28 @@ mod tests {
         let path = lx.join(CONFIG_REL);
         assert!(!path.is_file());
         assert!(ensure_config(&lx));
-        assert_eq!(fs::read_to_string(&path).unwrap(), SINGULARITY_PRESET);
-        // 内容不完整的旧预设会被内置版本修复。
+        assert_eq!(fs::read_to_string(&path).unwrap(), preset_text);
+        // 内容不完整的旧预设会被已下载的仓库版本修复。
         fs::write(&path, "{}").unwrap();
         assert!(ensure_config(&lx));
-        assert_eq!(fs::read_to_string(&path).unwrap(), SINGULARITY_PRESET);
+        assert_eq!(fs::read_to_string(&path).unwrap(), preset_text);
+        // 合法预设即使没有任何缓存也应保持可用（离线兼容）。
+        let lx2 = temp_root("preset-engine-offline");
+        fs::create_dir_all(lx2.join("configs")).unwrap();
+        fs::create_dir_all(path.parent().and_then(|p| p.parent()).unwrap()).ok();
+        let offline_path = lx2.join(CONFIG_REL);
+        fs::create_dir_all(offline_path.parent().unwrap()).unwrap();
+        fs::write(&offline_path, &preset_text).unwrap();
+        assert!(preset_text_is_valid(
+            &fs::read_to_string(&offline_path).unwrap()
+        ));
         let _ = fs::remove_dir_all(&lx);
+        let _ = fs::remove_dir_all(&lx2);
     }
 
     #[test]
     fn status_and_plan_auto_repair_missing_preset_in_engine_layout() {
+        crate::catalog::use_repo_cache_for_tests();
         let models = temp_root("auto-preset-models");
         let lx = temp_root("auto-preset-lx");
         fs::create_dir_all(lx.join("lightx2v")).unwrap();
@@ -971,7 +990,14 @@ mod tests {
         let st = status(&ms, &ls);
         assert!(st.config_available, "warning: {}", st.warning);
         assert!(st.warning.is_empty(), "warning: {}", st.warning);
-        assert_eq!(fs::read_to_string(lx.join(CONFIG_REL)).unwrap(), SINGULARITY_PRESET);
+        let expected = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("presets")
+                .join("minimax_h3_singularity_v3.json"),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(lx.join(CONFIG_REL)).unwrap(), expected);
 
         // plan_prep 也会在写盘前自动补齐（模拟预设被删除后直接点击转换）。
         fs::remove_file(lx.join(CONFIG_REL)).unwrap();
@@ -980,7 +1006,7 @@ mod tests {
         fs::write(&src, b"source").unwrap();
         let plan = plan_prep(&ms, &ls, false).unwrap();
         assert!(plan.config_path.is_file());
-        assert_eq!(fs::read_to_string(&plan.config_path).unwrap(), SINGULARITY_PRESET);
+        assert_eq!(fs::read_to_string(&plan.config_path).unwrap(), expected);
         let _ = fs::remove_dir_all(&models);
         let _ = fs::remove_dir_all(&lx);
     }

@@ -262,41 +262,151 @@
     t2i: { name: "文生图", desc: "文字生成超清图片", crumb: "文生图 T2I" }
   };
 
-  // 推荐模型目录：hf = HuggingFace 仓库；ms = ModelScope 仓库（null 表示暂无官方仓库，缺省同 hf）
-  // sizeGb = 实际要下载的体积（GB）；reserveGb = 建议预留的磁盘空间（GB）。
-  // 2.6.0 按 HuggingFace 官方仓库 2026-12-30 的 API 文件大小汇总（全量仓库；带 include 的条目按实际下载文件计），
-  // 四舍五入到 0.1 GB；reserveGb 为下载体积约 1.1 倍向上取整（留出临时文件 / 解压 / 转换余量）。
-  const MODEL_CATALOG = [
-    { name: "MiniMax-H3", hf: "MiniMaxAI/MiniMax-H3", ms: "MiniMax/MiniMax-H3", folder: "MiniMax-H3", tag: "T2AV/I2AV/REF2AV", tagClass: "h3", sizeGb: 464.24, reserveGb: 520, note: "33B 音视频同步生成（文 / 图 / 首尾帧 / 参考）· 超大规模仓库（含多精度权重），全量下载体积很大" },
-    { name: "MiniMax-H3 Turbo (LoRA)", hf: "lightx2v/Minimax-h3-Turbo", ms: null, folder: "Minimax-h3-Turbo", tag: "LoRA · 加速", tagClass: "lora", lora: true, sizeGb: 70.6, reserveGb: 80, note: "官方 4/8 步加速 LoRA（v1.2 / v1.3）：2.4.0 起配合基础 configs/minimax_h3/minimax_h3.json 使用（旧 distill 配置目录已移除）" },
-    { name: "MiniMax-H3-Image", hf: "MiniMaxAI/MiniMax-H3-Image", ms: null, folder: "MiniMax-H3-Image", tag: "T2I/I2I", tagClass: "h3", sizeGb: 190.01, reserveGb: 210, note: "MiniMax-H3 图像版（model_cls=minimax_h3_image）：文生图与单/多参考图编辑（最多 16 张）；首次运行前需生成 AdaLN 缓存" },
-    { name: "SenseNova-Realita-V1.0", hf: "sensenova/SenseNova-Realita-V1.0", ms: null, folder: "SenseNova-Realita-V1.0", tag: "REFA2AV/REFA2V", tagClass: "h3", sizeGb: 134.16, reserveGb: 150, note: "语音驱动数字人视频（model_cls=minimax_h3_causal）：参考语音生成视频与语音 / 输入音频驱动视频；FP8 / GGUF 见 lightx2v 仓库；需 AdaLN 缓存" },
-    { name: "MiniMax-H3 Singularity V3 (Ref2AV)", hf: "DataifyResearch/Minimax-h3_Singularity_V3", ms: null, folder: "MiniMax-H3", subdir: "editing", include: "Minimax-h3_Singularity_ref2va_v3_bf16.safetensors", tag: "REF2AV · 一键转换", tagClass: "warn", sizeGb: 61.73, reserveGb: 70, sizeNote: "仅 BF16 单文件（仓库全量约 113 GB）", note: "社区微调权重（BF16 66.3 GB，29 步，仅 ref2av）：只下载 BF16 到 MiniMax-H3\\editing\\；下载后在模型库顶部「Singularity V3 一键准备」点击转换并生成缓存，软件自动完成原生格式转换、AdaLN 缓存与 ref2av 预设配置" },
-    { name: "MAGI-2", hf: "sand-ai/MAGI-2", ms: null, folder: "MAGI-2", tag: "T2AV/I2AV · 新", tagClass: "h3", sizeGb: 898.81, reserveGb: 990, note: "2026-12-29 上游 day-0 支持（model_cls=magi2）：同步音视频生成；--seconds / --aspect_ratio / --resolution / --fps / --reference_groups；官方预设面向 8×H100 / 8×RTX 5090 等多卡平台" },
-    { name: "MOSS-Image-SFT", hf: "OpenMOSS-Team/MOSS-Image-SFT", ms: null, folder: "MOSS-Image-SFT", tag: "T2I · 新", sizeGb: 25.36, reserveGb: 30, note: "MOSS-Image SFT 文生图（model_cls=moss_image）· 支持 Layout JSON 排版提示词 · 50 步，可配 DMD2 8 步 LoRA" },
-    { name: "Ideogram-4.6-dev", hf: "ideogram-ai/Ideogram-4.6-dev", ms: null, folder: "Ideogram-4.6-dev", tag: "T2I/I2I · 新", sizeGb: 35.37, reserveGb: 40, note: "文生图 + 单/多图参考编辑（model_cls=ideogram），12 步；权重需在 Hugging Face 申请访问授权" },
-    { name: "Qwen-Image-2.1", hf: "Qwen/Qwen-Image-2.1", ms: null, folder: "Qwen-Image-2.1", tag: "T2I/I2I · 新", sizeGb: 30.86, reserveGb: 35, note: "Qwen-Image 2.1 文生图与图像编辑（model_cls=qwen_image_21）；官方 Turbo 版仅 8 步（Qwen/Qwen-Image-2.1-Turbo）" },
-    { name: "LTX-2.5", hf: "Lightricks/LTX-2.5", ms: null, folder: "LTX-2.5", tag: "T2AV/I2AV · 新", sizeGb: 187.06, reserveGb: 210, note: "LTX-2.5 蒸馏音视频模型（model_cls=ltx2_5，t2av / i2av）" },
-    { name: "HunyuanImage-3.0-Instruct", hf: "tencent/HunyuanImage-3.0-Instruct", ms: null, folder: "HunyuanImage-3.0-Instruct", tag: "T2I/I2I · 新", sizeGb: 157.07, reserveGb: 175, note: "混元图像 3.0（model_cls=hunyuan_image3，支持 t2i / ti2i / i2i，以 --size 传尺寸）· 大模型需大显存 / 多卡" },
-    { name: "Z-Image-Turbo", hf: "Tongyi-MAI/Z-Image-Turbo", ms: null, folder: "Z-Image-Turbo", tag: "T2I/I2I · 新", sizeGb: 30.64, reserveGb: 35, note: "通义 Z-Image Turbo（model_cls=z_image）：快速文生图与图像编辑" },
-    { name: "FLUX.2-dev", hf: "black-forest-labs/FLUX.2-dev", ms: null, folder: "FLUX.2-dev", tag: "T2I/I2I · 新", sizeGb: 165.44, reserveGb: 185, note: "FLUX.2 [dev] 文生图与多图参考编辑（model_cls=flux2）" },
-    { name: "LongCat-Image", hf: "meituan-longcat/LongCat-Image", ms: null, folder: "LongCat-Image", tag: "T2I/I2I · 新", sizeGb: 27.31, reserveGb: 30, note: "美团 LongCat-Image（model_cls=longcat_image）；Edit 版本见 LongCat-Image-Edit" },
-    { name: "RelayVSR", hf: "kopper/RelayVSR", ms: null, folder: "RelayVSR", tag: "SR 2x/4x · 新", sizeGb: 9.49, reserveGb: 12, note: "RelayVSR 超分辨率（model_cls=relayvsr_x2 / relayvsr_x4，任务 sr，支持视频或图片输入）" },
-    { name: "SwiftVR", hf: "H-oliday/SwiftVR", ms: null, folder: "SwiftVR", tag: "SR · 新", sizeGb: 18.95, reserveGb: 22, note: "SwiftVR 图像 / 视频修复与超分（model_cls=swiftvr，任务 sr）" },
-    { name: "Wan2.1-T2V-1.3B", hf: "Wan-AI/Wan2.1-T2V-1.3B", folder: "Wan2.1-T2V-1.3B", tag: "T2V", sizeGb: 16.37, reserveGb: 18, note: "1.3B 轻量文生视频 · 入门首选" },
-    { name: "Wan2.1-T2V-14B", hf: "Wan-AI/Wan2.1-T2V-14B", folder: "Wan2.1-T2V-14B", tag: "T2V", sizeGb: 64.31, reserveGb: 72, note: "14B 文生视频" },
-    { name: "Wan2.1-I2V-14B-480P", hf: "Wan-AI/Wan2.1-I2V-14B-480P", folder: "Wan2.1-I2V-14B-480P", tag: "I2V", sizeGb: 76.62, reserveGb: 85, note: "14B 图生视频 · 480P" },
-    { name: "Wan2.1-I2V-14B-720P", hf: "Wan-AI/Wan2.1-I2V-14B-720P", folder: "Wan2.1-I2V-14B-720P", tag: "I2V", sizeGb: 76.62, reserveGb: 85, note: "14B 图生视频 · 720P" },
-    { name: "Wan2.2-T2V-A14B", hf: "Wan-AI/Wan2.2-T2V-A14B", folder: "Wan2.2-T2V-A14B", tag: "T2V", sizeGb: 117.53, reserveGb: 130, note: "Wan2.2 MoE 双专家文生视频" },
-    { name: "Wan2.2-I2V-A14B", hf: "Wan-AI/Wan2.2-I2V-A14B", folder: "Wan2.2-I2V-A14B", tag: "I2V", sizeGb: 117.54, reserveGb: 130, note: "Wan2.2 MoE 双专家图生视频" },
-    { name: "Wan2.2-TI2V-5B", hf: "Wan-AI/Wan2.2-TI2V-5B", folder: "Wan2.2-TI2V-5B", tag: "T2V/I2V", sizeGb: 31.85, reserveGb: 36, note: "5B 轻量文/图生视频" },
-    { name: "Wan2.2-Distill-Models", hf: "lightx2v/Wan2.2-Distill-Models", ms: null, folder: "Wan2.2-Distill-Models", tag: "LoRA · 蒸馏", tagClass: "lora", lora: true, sizeGb: 368, reserveGb: 405, note: "LightX2V 官方 Wan2.2 蒸馏 / LoRA（仓库含多套权重，体积很大）" },
-    { name: "Wan2.1-Distill-Models", hf: "lightx2v/Wan2.1-Distill-Models", ms: null, folder: "Wan2.1-Distill-Models", tag: "LoRA · 蒸馏", tagClass: "lora", lora: true, sizeGb: 241.35, reserveGb: 266, note: "LightX2V 官方 Wan2.1 蒸馏 / LoRA（仓库含多套权重）" },
-    { name: "HunyuanVideo-1.5", hf: "tencent/HunyuanVideo-1.5", ms: null, folder: "HunyuanVideo-1.5", tag: "T2V/I2V", sizeGb: 346.24, reserveGb: 381, note: "腾讯混元视频 1.5（仓库含多规格权重）" },
-    { name: "Qwen-Image", hf: "Qwen/Qwen-Image", folder: "Qwen-Image", tag: "T2I/I2I", sizeGb: 53.74, reserveGb: 60, note: "通义千问图像生成模型" },
-    { name: "Qwen-Image-Edit-2511", hf: "Qwen/Qwen-Image-Edit-2511", folder: "Qwen-Image-Edit-2511", tag: "I2I", sizeGb: 53.76, reserveGb: 60, note: "Qwen 图像编辑模型" }
-  ];
-  const SINGULARITY_CATALOG_INDEX = Math.max(0, MODEL_CATALOG.findIndex((i) => i.hf === "DataifyResearch/Minimax-h3_Singularity_V3"));
+  // 可用模型清单与预设清单在仓库在线维护（models/index.json、presets/index.json）；
+  // 软件每次启动拉取（GitHub 优先，CNB 托底），不在二进制中写死模型列表或内置预设内容。
+  let MODEL_CATALOG = [];
+  let CATALOG_SNAPSHOT = null;
+  let CATALOG_SYNCING = false;
+  let CATALOG_SYNC_PROMISE = null;
+  let CATALOG_LOADED = false;
+
+  function i18nText(source, vars) {
+    return (window.I18n && typeof window.I18n.t === "function") ? window.I18n.t(source, vars) : source;
+  }
+  function singularityCatalogIndex() {
+    return MODEL_CATALOG.findIndex((i) => i && i.hf === "DataifyResearch/Minimax-h3_Singularity_V3");
+  }
+  function baseModelCatalogIndex() {
+    return MODEL_CATALOG.findIndex((i) => i && i.hf === "MiniMaxAI/MiniMax-H3");
+  }
+  function catalogSourceLabel(src) {
+    const key = String(src || "").trim().toLowerCase();
+    if (key === "github") return "GitHub";
+    if (key === "cnb") return i18nText("CNB 托底");
+    if (key === "cache") return i18nText("本地缓存");
+    return key || i18nText("未同步");
+  }
+  function applyCatalogSnapshot(snap) {
+    CATALOG_SNAPSHOT = snap || null;
+    MODEL_CATALOG = (snap && Array.isArray(snap.models)) ? snap.models : [];
+    CATALOG_LOADED = true;
+  }
+  function catalogSnapshotErrors(snap, err) {
+    const list = [];
+    if (err) list.push(String(err));
+    if (snap) {
+      if (snap.modelsError) list.push(String(snap.modelsError));
+      if (snap.presetsError) list.push(String(snap.presetsError));
+      if (Array.isArray(snap.presetErrors)) snap.presetErrors.forEach((x) => { if (x) list.push(String(x)); });
+    }
+    return list;
+  }
+  async function loadRepositoryCatalogCache() {
+    try {
+      applyCatalogSnapshot(await invoke("repositoryCatalog"));
+    } catch (e) {
+      CATALOG_SNAPSHOT = {
+        models: [], presets: [],
+        modelsError: i18nText("读取本地清单缓存失败：{e}", { e: String(e) }),
+        presetsError: "", presetErrors: [], lastSyncAt: ""
+      };
+      MODEL_CATALOG = [];
+      CATALOG_LOADED = true;
+    }
+    renderCatalogStatus();
+  }
+  function renderCatalogStatus() {
+    const el = $("catalogSyncStatus");
+    const btn = $("modelsCatalogRefreshBtn");
+    if (btn) {
+      btn.disabled = CATALOG_SYNCING;
+      btn.textContent = i18nText(CATALOG_SYNCING ? "刷新中…" : "刷新清单");
+    }
+    if (!el) return;
+    if (CATALOG_SYNCING) {
+      el.innerHTML = `<span class="hint">${esc(i18nText("正在从仓库在线拉取模型清单与预设（GitHub 优先，CNB 托底）…"))}</span>`;
+      return;
+    }
+    const s = CATALOG_SNAPSHOT || {};
+    const models = Array.isArray(s.models) ? s.models.length : 0;
+    const presets = Array.isArray(s.presets) ? s.presets : [];
+    const cachedPresets = presets.filter((p) => p && p.cached).length;
+    const parts = [];
+    if (models > 0) parts.push(i18nText("模型清单 {n} 项 · 来源 {s}", { n: models, s: catalogSourceLabel(s.modelsSource) }));
+    else if (!s.modelsError) parts.push(i18nText("模型清单为空"));
+    if (presets.length) parts.push(i18nText("预设 {c}/{d} 已缓存", { c: cachedPresets, d: presets.length }));
+    if (s.lastSyncAt) parts.push(i18nText("同步于 {t}", { t: s.lastSyncAt }));
+    let html = parts.length
+      ? `<span class="hint">${esc(parts.join(" · "))}</span>`
+      : `<span class="hint">${esc(i18nText("尚未同步在线清单（GitHub 优先，CNB 托底）"))}</span>`;
+    const errs = [];
+    if (s.modelsError) errs.push(String(s.modelsError));
+    if (s.presetsError) errs.push(String(s.presetsError));
+    if (Array.isArray(s.presetErrors)) s.presetErrors.forEach((x) => { if (x) errs.push(String(x)); });
+    if (errs.length) {
+      const more = errs.length > 1 ? esc(i18nText("（另 {n} 项）", { n: errs.length - 1 })) : "";
+      html += ` <span class="err-t" title="${esc(errs.join("；"))}">· ${esc(i18nText(errs[0]))}${more}</span>`;
+    }
+    el.innerHTML = html;
+  }
+  function finishCatalogRefresh(snap, err, manual) {
+    if (snap) {
+      applyCatalogSnapshot(snap);
+    } else {
+      const prev = CATALOG_SNAPSHOT || { models: [], presets: [], modelsError: "", presetsError: "", presetErrors: [], lastSyncAt: "" };
+      CATALOG_SNAPSHOT = Object.assign({}, prev, {
+        modelsError: prev.modelsError || i18nText("在线同步失败：{e}", { e: err })
+      });
+      CATALOG_LOADED = true;
+    }
+    CATALOG_SYNCING = false;
+    renderCatalogStatus();
+    if (typeof updateAssetCounts === "function") updateAssetCounts();
+    if (currentPage === "models") { renderCatalog(); renderCtxModels(); }
+    if (currentPage === "assets") renderAssetModels();
+    if (manual) {
+      const errs = catalogSnapshotErrors(snap, err);
+      const hasModels = !!(CATALOG_SNAPSHOT && Array.isArray(CATALOG_SNAPSHOT.models) && CATALOG_SNAPSHOT.models.length);
+      const ok = errs.length === 0 && hasModels;
+      toast(ok ? i18nText("模型清单与预设已刷新") : i18nText("在线刷新失败，请检查网络或稍后重试"), !ok);
+    }
+    return CATALOG_SNAPSHOT;
+  }
+  async function refreshRepositoryCatalog(manual) {
+    // 复用/等待进行中的同步，避免启动同步未结束时按钮或旗标操作拿到旧的空清单。
+    if (CATALOG_SYNC_PROMISE) {
+      const snap = await CATALOG_SYNC_PROMISE.catch(() => CATALOG_SNAPSHOT);
+      if (manual) {
+        const errs = catalogSnapshotErrors(snap, "");
+        const hasModels = !!(snap && Array.isArray(snap.models) && snap.models.length);
+        const ok = errs.length === 0 && hasModels;
+        toast(ok ? i18nText("模型清单与预设已刷新") : i18nText("在线刷新失败，请检查网络或稍后重试"), !ok);
+      }
+      return snap;
+    }
+    CATALOG_SYNCING = true;
+    renderCatalogStatus();
+    if (currentPage === "models") renderCatalog();
+    const run = (async () => {
+      let snap = null;
+      let err = "";
+      try {
+        snap = await invoke("syncRepositoryCatalog");
+      } catch (e) {
+        err = String(e);
+      }
+      const result = finishCatalogRefresh(snap, err, manual);
+      try { await refreshSingularityStatus(); } catch (e) {}
+      return result;
+    })();
+    CATALOG_SYNC_PROMISE = run;
+    try {
+      return await run;
+    } finally {
+      if (CATALOG_SYNC_PROMISE === run) CATALOG_SYNC_PROMISE = null;
+      if (CATALOG_SYNCING) { CATALOG_SYNCING = false; renderCatalogStatus(); }
+    }
+  }
 
   const DL_SOURCE_LABEL = { auto: "自动探测", huggingface: "HuggingFace", "hf-mirror": "hf-mirror 镜像", modelscope: "ModelScope" };
 
@@ -1742,7 +1852,7 @@
 
   function locateCatalogRow(idx) {
     const row = document.getElementById("cat-row-" + idx);
-    if (!row) return;
+    if (!row) return false;
     row.scrollIntoView({ behavior: "smooth", block: "center" });
     row.classList.remove("cat-row-flash");
     void row.offsetWidth;
@@ -1750,6 +1860,29 @@
     setTimeout(() => row.classList.remove("cat-row-flash"), 2400);
     const dl = row.querySelector('button[data-cat="dl"]');
     if (dl && !dl.disabled) dl.focus({ preventScroll: true });
+    return true;
+  }
+
+  async function locateSingularityRow() {
+    let idx = singularityCatalogIndex();
+    if (idx < 0) {
+      await refreshRepositoryCatalog(false);
+      idx = singularityCatalogIndex();
+    }
+    if (idx < 0) {
+      toast(i18nText("模型清单尚未获取，请检查网络后点击「刷新清单」"), true);
+      return;
+    }
+    locateCatalogRow(idx);
+  }
+
+  function locateBaseModelRow() {
+    const idx = baseModelCatalogIndex();
+    if (idx < 0) {
+      toast(i18nText("模型清单中没有 MiniMax-H3 基础模型条目，请点击「刷新清单」"), true);
+      return;
+    }
+    locateCatalogRow(idx);
   }
 
   async function openSingularityDir() {
@@ -2295,7 +2428,20 @@
   }
 
   function renderCatalog() {
+    renderCatalogStatus();
     const box = $("modelCatalog");
+    if (!box) return;
+    if (!MODEL_CATALOG.length) {
+      const s = CATALOG_SNAPSHOT || {};
+      let msg = i18nText("暂无可用模型清单。请点击「刷新清单」重试。");
+      if (CATALOG_SYNCING) msg = i18nText("正在从仓库在线拉取可用模型清单…（GitHub 优先，CNB 托底）");
+      else if (!CATALOG_LOADED) msg = i18nText("正在读取本地清单缓存…");
+      else if (s.modelsError) msg = i18nText("模型清单尚未获取：{e}", { e: s.modelsError });
+      box.innerHTML = `<div class="list-empty">${esc(msg)}</div>`;
+      CATALOG_JOB_SIG = "";
+      return;
+    }
+    const singIdx = singularityCatalogIndex();
     box.innerHTML = MODEL_CATALOG.map((item, idx) => {
       const repo = catalogRepo(item);
       const sizeBadge = `<div class="cat-size-line">
@@ -2307,7 +2453,7 @@
         ? `<div class="cat-repo-col"><div class="cat-repo">${esc(repo)}</div>${sizeBadge}</div>`
         : `<div class="cat-repo-col"><div class="cat-repo unavail">ModelScope 暂无官方仓库 · HF：${esc(item.hf)}</div>${sizeBadge}</div>`;
       const msDisabled = item.ms === null ? 'disabled title="ModelScope 暂无官方仓库"' : "";
-      const isSing = idx === SINGULARITY_CATALOG_INDEX;
+      const isSing = idx === singIdx;
       let singBadgeHtml = "";
       let singButtons = "";
       if (isSing) {
@@ -4046,6 +4192,7 @@
     const label = LANG_CODES.find((l) => l.code === use);
     if ($("langBtnText")) $("langBtnText").textContent = label ? label.name : use;
     window.I18n.setLanguage(use);
+    renderCatalogStatus();
     if (!silent) toast(use === "zh-CN" ? "已切换界面语言：简体中文" : `已切换界面语言：${label ? label.name : use}`);
   }
   async function setLanguage(code) {
@@ -5826,6 +5973,9 @@
     $("minSkillsFullBtn").addEventListener("click", () => goWorkbenchPage("skills"));
     // 模型库页
     $("modelsRescanBtn").addEventListener("click", async () => { await rescanModels(); toast("模型目录与 Singularity V3 状态已重新检测"); });
+    if ($("modelsCatalogRefreshBtn")) {
+      $("modelsCatalogRefreshBtn").addEventListener("click", () => { refreshRepositoryCatalog(true); });
+    }
     $("modelsOpenDirBtn").addEventListener("click", async () => {
       const dir = CONFIG.env.modelsDir || "";
       if (!dir) { toast("尚未设置模型根目录", true); switchPage("settings"); return; }
@@ -5843,10 +5993,12 @@
         else if (act === "settings") switchPage("settings");
         else if (act === "engine") openSettingsEngine();
         else if (act === "open") await openSingularityDir();
-        else if (act === "download") locateCatalogRow(SINGULARITY_CATALOG_INDEX);
-        else if (act === "base") locateCatalogRow(0);
+        else if (act === "download") await locateSingularityRow();
+        else if (act === "base") locateBaseModelRow();
         else if (act === "generate") await goSingularityGenerate();
         else if (act === "recheck") {
+          const preset = ((CATALOG_SNAPSHOT && Array.isArray(CATALOG_SNAPSHOT.presets)) ? CATALOG_SNAPSHOT.presets : []).find((p) => p && p.id === "minimax_h3_singularity_v3");
+          if (!preset || !preset.cached) await refreshRepositoryCatalog(false);
           await refreshSingularityStatus();
           toast("已重新检测 Singularity V3 状态");
         }
@@ -5913,7 +6065,7 @@
       } else if (cat === "generate") {
         await goSingularityGenerate();
       } else if (cat === "base") {
-        locateCatalogRow(0);
+        locateBaseModelRow();
       } else if (cat === "hf") invoke("openUrl", { url: "https://huggingface.co/" + item.hf }).catch((e) => toast(String(e), true));
       else if (cat === "ms") {
         const ms = item.ms === null ? null : (item.ms || item.hf);
@@ -6599,6 +6751,9 @@
     $("bootStatus").hidden = true;
     applyTopbarHeight();
     bindEvents();
+    await loadRepositoryCatalogCache();
+    // 每次启动在线拉取仓库模型清单与预设（GitHub 优先，CNB 托底），不阻塞首屏，也不等后续环境扫描。
+    refreshRepositoryCatalog(false).catch((e) => console.warn("catalog sync failed", e));
     startHwWatch();
     try { isMaximized = await invoke("winIsMaximized"); updateMaxButton(); } catch (e) {}
 

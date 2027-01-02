@@ -1,4 +1,5 @@
 mod backend;
+mod catalog;
 mod command;
 mod config;
 mod constants;
@@ -536,6 +537,51 @@ fn singularity_status(models_dir: String, lightx2v_dir: String) -> prep::Singula
     prep::status(&models_dir, &lightx2v_dir)
 }
 
+/// 读取本地缓存的仓库在线目录快照（模型清单 / 预设状态；不发起网络请求）。
+#[tauri::command(rename = "repositoryCatalog")]
+fn repository_catalog(state: State<'_, AppState>) -> catalog::CatalogSnapshot {
+    let lx = {
+        state
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .env
+            .lightx2v_dir
+            .clone()
+    };
+    if lx.trim().is_empty() {
+        catalog::load_snapshot(None)
+    } else {
+        catalog::load_snapshot(Some(Path::new(lx.trim())))
+    }
+}
+
+/// 每次启动在线拉取模型清单与预设（GitHub 优先、CNB 托底），并同步预设到引擎配置目录。
+#[tauri::command(rename = "syncRepositoryCatalog")]
+async fn sync_repository_catalog(
+    state: State<'_, AppState>,
+) -> Result<catalog::CatalogSnapshot, String> {
+    let lx = {
+        state
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .env
+            .lightx2v_dir
+            .clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = lx.trim();
+        if trimmed.is_empty() {
+            catalog::sync_repository_catalog(None)
+        } else {
+            catalog::sync_repository_catalog(Some(Path::new(trimmed)))
+        }
+    })
+    .await
+    .map_err(|e| format!("在线同步仓库清单失败：{e}"))
+}
+
 #[tauri::command(rename = "startSingularityPrep")]
 async fn start_singularity_prep(
     models_dir: Option<String>,
@@ -942,6 +988,8 @@ pub fn run() {
             remove_download,
             disk_free,
             singularity_status,
+            repository_catalog,
+            sync_repository_catalog,
             start_singularity_prep,
             read_image_data_url,
             read_app_log,
